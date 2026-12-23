@@ -56,6 +56,7 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 - **Long Lists** - The saved-posts list shows 20 cards and loads the next 20 as you scroll down (switch it off with *Load as I scroll*), and *Load all* loads every post matching the current filters in batches of 100, with progress and a way to stop
 - **Multi-Platform Generation** - Create multiple posts per platform in a single batch (1-21 posts)
 - **Brands** - Describe each business you post for once (or let Insights read its website), and every draft starts from who it is, who it talks to and how it sounds. See [Brands](#brands)
+- **Results** - See which posts did best, what they share, and which hours really do better, from your own numbers. See [Results](#results)
 - **Tone Selection** - Choose from professional, casual, witty, educational, or promotional tones
 - **Image Management** - Upload images, search stock photos (Unsplash, Pexels, Pixabay), and attach to posts
 - **Bulk Operations** - Bulk edit, delete, find-and-replace, and image assignment across posts
@@ -177,6 +178,7 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `database.py` | SQLite database operations for feeds, episodes, articles, posts, schedules, sources, library, and more |
 | `content_agent.py` | Content brief orchestrator - researches sources and prepares draft posts and articles for review |
 | `brand_profile.py` | Brands - what each writer is told about who is speaking, which brand a post is written as, and learning one from a website and published posts |
+| `post_results.py` | Results - reads how published posts did, ranks them, and works out which hours and kinds of post do better |
 | `content_library.py` | Content Library engine - archive scanning, event grouping, taxonomy learning, classification, and copy planning |
 | `media_probe.py` | Filesystem and media inspection - cloud-placeholder detection, hydration budgeting, HEIC/video thumbnails and metadata |
 | `document_extractor.py` | Text extraction from uploaded PDF, Word, PowerPoint, Excel, CSV, HTML, and plain-text documents |
@@ -678,6 +680,40 @@ refuses private addresses, including through a redirect. Drafting a profile make
 one AI call, metered as `brand_profile` under Usage & cost.
 
 Verify with `python scripts/check_brand.py <section>` (see the file for the
+sections).
+
+### Results
+
+**Results** shows what worked: your best posts against what the account usually
+got around the same time, what those posts share, and the hours that do better
+or worse. **Write more like this** opens Compose with that post as the example.
+
+Insights reads each post after 1 hour, then 1, 3, 7 and 30 days. Posts from before
+this existed are read once. Reading never changes anything on a platform.
+
+| Platform | What it needs |
+|----------|---------------|
+| Threads | `threads_manage_insights`: add it to your Meta app, then press **Reconnect Threads** on the Results page |
+| Instagram | `instagram_business_manage_insights`, the same way. A story can only be read for 24 hours |
+| Facebook | `read_insights` for views, the same way. Likes, comments and shares are read without it. Facebook gives views only for Pages with 100 likes or more |
+| X | Nothing new, but X charges for every post read, so it is off until you set a daily limit. Insights counts half a cent a post, the dearer of X's two rates, and stops at the limit |
+| LinkedIn | Not available: LinkedIn gives a member's numbers only to apps it approves for its Community Management API |
+
+Reconnect asks again for the permissions that already work (links as replies,
+Outreach, direct messages), so nothing else stops.
+
+An hour or a kind of post is called better or worse only when it differs by at
+least 15% and luck is an unlikely reason, allowing for how many were compared.
+Below 40 measured posts there is no answer. A suggested time change moves only
+that platform's queued posts, keeps their order, and can be undone for a few
+seconds. A number a platform does not give is left out, never shown as 0.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RESULTS_ENABLED` | `true` | Read results in the background. The button on the page works either way |
+| `RESULTS_MINUTES` | `15` | Minutes between rounds, at least 5 |
+
+Verify with `python scripts/check_results.py <section>` (see the file for the
 sections).
 
 ### Managing Accounts and Cross-Posting

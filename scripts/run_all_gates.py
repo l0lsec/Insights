@@ -614,11 +614,45 @@ BRAND_GATES = [
      ("docs",)),
 ]
 
+# Results: how posts did, and posting times that come from it. One script, one gate per
+# claim, picked by argument. Every platform is answered from the gate, so nothing is
+# fetched, posted or billed. Two run the pages' own functions under node.
+RESULTS_GATES = [
+    ("check_results.py", "RESULTS_IDS_OK",
+     "a published post keeps its platform's id on every way out, and old ones are recovered from their link or the account's own list",
+     ("ids",)),
+    ("check_results.py", "RESULTS_READ_OK",
+     "each platform is asked its documented question, a number not given is never a zero, and refusals are told apart",
+     ("read",)),
+    ("check_results.py", "RESULTS_COLLECT_OK",
+     "readings are taken once each at 1 hour, 1, 3, 7 and 30 days, and a refusal rests that account only",
+     ("collect",)),
+    ("check_results.py", "RESULTS_SPEND_OK",
+     "X results are off until the owner sets a daily limit, and the limit holds",
+     ("spend",)),
+    ("check_results.py", "RESULTS_BEST_OK",
+     "a planted best hour is found, thin data gets no answer, and luck is almost never called a pattern",
+     ("best",)),
+    ("check_results.py", "RESULTS_SLOTS_OK",
+     "an accepted time change is worked out again first and moves only that platform's queue, in its order",
+     ("slots",)),
+    ("check_results.py", "RESULTS_UI_OK",
+     "the Results page says the next step at every stage, escapes posts, and hands a prompt to Compose, under node",
+     ("ui",)),
+    ("check_results.py", "RESULTS_AUTH_OK",
+     "Reconnect for results adds one permission, keeps the ones that work, and plain Connect is unchanged",
+     ("auth",)),
+    ("check_results.py", "RESULTS_DOCS_OK",
+     "every Results section is registered here, the README covers it, and no real business is named",
+     ("docs",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
-             + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES)
+             + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES
+             + RESULTS_GATES)
 
 
 def _unpack(entry):

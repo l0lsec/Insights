@@ -157,13 +157,14 @@ def account_summary(account) -> dict:
 
 
 def _result(platform, account_id, account, success, permalink=None, error=None,
-            needs_reconnect=False, permanent=False) -> dict:
+            needs_reconnect=False, permanent=False, post_id=None) -> dict:
     """One publish outcome, in the shape every caller here reads.
 
     ``permanent`` marks a failure that retrying will not fix: nothing is
     connected, the account is not configured, the media is unusable. The
     scheduler retries everything else, so getting this flag wrong means either
-    a post that never retries or one that retries forever.
+    a post that never retries or one that retries forever. ``post_id`` is the
+    platform's own id for a post that went out, which its results are read by.
     """
     return {
         "success": bool(success),
@@ -172,6 +173,7 @@ def _result(platform, account_id, account, success, permalink=None, error=None,
         "account_id": account_id,
         "account_label": account_label(account, platform),
         "permalink": permalink,
+        "post_id": post_id,
         "error": error,
         "needs_reconnect": needs_reconnect,
         "permanent": bool(permanent or needs_reconnect),
@@ -876,7 +878,9 @@ def _from_client(platform, account_id, account, result, urn_key="permalink") -> 
                        error=f"{platform_name(platform)} gave no response")
     if result.get("success"):
         permalink = result.get("permalink") or result.get(urn_key) or result.get("post_urn")
-        return _result(platform, account_id, account, True, permalink=permalink)
+        post_id = result.get("post_urn") or result.get("post_id") or result.get("tweet_id")
+        return _result(platform, account_id, account, True, permalink=permalink,
+                       post_id=str(post_id) if post_id else None)
 
     error = result.get("friendly")
     retired = False

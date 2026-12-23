@@ -45,7 +45,7 @@ import cloudinary.uploader
 import re
 import feedparser
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import time
 from html import unescape
 from bs4 import BeautifulSoup
@@ -345,6 +345,7 @@ from outreach_rules import (
 )
 import brand_profile
 import document_extractor
+import post_results
 from starter_prompts import grouped_starter_prompts
 import linkedin_client
 from linkedin_client import (
@@ -3382,11 +3383,12 @@ def _remember_oauth_return():
     identify would otherwise share a placeholder with any other unidentified one.
     """
     from_accounts = request.args.get('return') == 'accounts'
-    session['oauth_return'] = 'accounts' if from_accounts else None
+    came_from = request.args.get('return')
+    session['oauth_return'] = came_from if came_from in ('accounts', 'results') else None
     session['oauth_new_login'] = from_accounts
     # Try again on a failed connection repeats this start: the same button
-    # (Reconnect with engagement, DM or reply permissions) and the same return.
-    session['oauth_retry_args'] = {k: request.args[k] for k in ('return', 'engage', 'replies')
+    # (Reconnect with engagement, DM, reply or results permissions) and the same return.
+    session['oauth_retry_args'] = {k: request.args[k] for k in ('return', 'engage', 'replies', 'results')
                                    if request.args.get(k)}
 
 
@@ -3397,8 +3399,11 @@ def _oauth_new_login():
 
 def _oauth_return_redirect(fallback_url):
     """Send the user back where they started the connection from."""
-    if session.pop('oauth_return', None) == 'accounts':
+    came_from = session.pop('oauth_return', None)
+    if came_from == 'accounts':
         return redirect(url_for('accounts_page') + '?connected=1')
+    if came_from == 'results':
+        return redirect(url_for('results_page') + '?connected=1')
     return redirect(fallback_url)
 
 
@@ -3871,6 +3876,149 @@ def brand_delete(brand_id):
     return jsonify({"success": True})
 
 
+# ── Results: what worked, and when to post more of it ───────────────────────
+#
+# post_results.py reads the numbers and works out what they say; these routes
+# show it. Every change here comes from the page's own script (the header check).
+
+RESULTS_PERIODS = {30: "Last 30 days", 90: "Last 90 days", 0: "All time"}
+
+
+def _results_request():
+    """The refusal for a request that did not come from the Results page, or None."""
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return jsonify({"error": "Use the Results page for this"}), 400
+    return None
+
+
+def _results_sources(published) -> list:
+    """Each connected account that has posted: whether it can be read, and if not, what to do."""
+    state = post_results.get_state()
+    now = datetime.now(timezone.utc)
+    rows = []
+    for account in _account_lookup().values():
+        platform = account['platform']
+        mine = [p for p in published if p['platform'] == platform and p['account_id'] == account['id']]
+        if not mine:
+            continue
+        read = sum(1 for p in mine if p['views'] is not None or p['likes'] is not None)
+        entry = state['accounts'].get(f"{platform}:{account['id']}") or {}
+        row = {
+            'platform': platform, 'name': platform_name(platform), 'label': account_label(account),
+            'published': len(mine), 'read': read, 'state': entry.get('state') or 'waiting',
+            'message': entry.get('message') or '', 'at': entry.get('at'), 'reconnect': None,
+        }
+        if platform == 'linkedin':
+            row.update(state='unavailable', message=post_results.LINKEDIN_WHY)
+        elif platform == 'twitter':
+            row['daily_limit'] = state['x_daily_limit']
+            row['spent'] = state['x_spent'].get(now.strftime('%Y-%m-%d'), 0.0)
+            row['catch_up'] = post_results.x_cost(sum(1 for p in mine if p['hours_after'] is None))
+            if not state['x_daily_limit']:
+                row['state'] = 'off'
+            elif row['state'] == 'needs_reconnect':
+                row['reconnect'] = '/twitter/auth?return=results'
+        elif row['state'] in ('needs_permission', 'needs_reconnect', 'views_missing'):
+            row['reconnect'] = f"/{platform}/auth?results=1&return=results"
+            row['permission'] = post_results.RESULTS_SCOPES[platform][0]
+        rows.append(row)
+    return sorted(rows, key=lambda r: (r['platform'] == 'linkedin', -r['published']))
+
+
+@app.route('/results')
+def results_page():
+    """What worked, what those posts share, and the hours that do better."""
+    published = database.list_published_posts()
+    sources = _results_sources(published)
+    tabs = [p for p in post_results.READABLE if any(s['platform'] == p for s in sources)]
+    read = {p: sum(s['read'] for s in sources if s['platform'] == p) for p in tabs}
+    platform = request.args.get('platform')
+    if platform not in tabs:
+        platform = max(tabs, key=lambda p: read[p]) if tabs else None
+    days = request.args.get('days', 0, type=int)
+    if days not in RESULTS_PERIODS:
+        days = 0
+    report = post_results.report(platform, days=days or None) if platform else None
+    many = {p for p in tabs if sum(1 for s in sources if s['platform'] == p) > 1}
+    return render_template(
+        'results.html', sources=sources, tabs=[(p, platform_name(p)) for p in tabs], platform=platform,
+        days=days, periods=RESULTS_PERIODS, report=report, any_read=any(read.values()),
+        account_names={a['id']: account_label(a) for a in _account_lookup().values()}
+        if platform in many else {},
+        cost_per_post=post_results.X_COST_PER_POST, connected=request.args.get('connected'))
+
+
+@app.route('/results/read', methods=['POST'])
+def results_read():
+    """Take a round of readings now. The worker carries on with whatever is left."""
+    refused = _results_request()
+    if refused:
+        return refused
+    totals = post_results.collect(limit=25, force=True)
+    if totals is None:
+        return jsonify({"error": "Insights is already reading. Try again in a minute."}), 409
+    return jsonify({"success": True, **totals})
+
+
+@app.route('/results/x-limit', methods=['POST'])
+def results_x_limit():
+    """The most that reading X results may cost a day. 0 turns it off."""
+    refused = _results_request()
+    if refused:
+        return refused
+    typed = (request.form.get('dollars') or '').strip().lstrip('$')
+    try:
+        dollars = float(typed)
+    except ValueError:
+        dollars = -1
+    if not 0 <= dollars <= 50:  # nan fails this too
+        return jsonify({"error": "Type an amount from 0 to 50 dollars a day, such as 0.50.",
+                        "field": "x-limit"}), 400
+    post_results.set_x_daily_limit(dollars)
+    return jsonify({"success": True, "message": f"Reading X may cost up to ${dollars:.2f} a day." if dollars
+                    else "Insights no longer reads X results."})
+
+
+@app.route('/results/times', methods=['POST'])
+def results_change_times():
+    """Take a suggested change to a platform's posting times.
+
+    It is worked out again here, so a suggestion the numbers or the schedule no
+    longer support is refused. Only this platform's queue moves, in its order.
+    """
+    refused = _results_request()
+    if refused:
+        return refused
+    platform = request.form.get('platform')
+    action, hour = request.form.get('action'), request.form.get('hour', type=int)
+    if platform not in post_results.READABLE:
+        return jsonify({"error": "Pick a platform first."}), 400
+    days = request.form.get('days', 0, type=int)
+    changes = post_results.report(platform, days=days or None)['changes']
+    change = next((c for c in changes if c['action'] == action and c['hour'] == hour), None)
+    if not change:
+        return jsonify({"error": "Your posting times or your numbers have changed since this was suggested. "
+                                 "Reload the page."}), 409
+    name = platform_name(platform)
+    if action == 'add':
+        add_time_slot(-1, f"{hour:02d}:00", platforms=[platform])
+        message = f"{name} now also posts at {change['label']}."
+    else:
+        slots = {s['id']: s for s in list_time_slots()}
+        for slot_id in change['slots']:
+            left = [p for p in slots[slot_id]['platforms'] or COMPOSE_PLATFORMS if p != platform]
+            # No platforms named means all of them, so a time nobody is left on is switched off.
+            if left:
+                update_time_slot(slot_id, platforms=left)
+            else:
+                update_time_slot(slot_id, enabled=False)
+        message = f"{name} no longer posts at {change['label']}."
+    moved = redistribute_scheduled_posts(platform, keep_order=True)
+    if moved:
+        message += f" Its {moved} queued post{'s' if moved != 1 else ''} moved to fit, in the same order."
+    return jsonify({"success": True, "message": message, "moved": moved})
+
+
 @app.route('/linkedin/status')
 def linkedin_status():
     """Check LinkedIn connection status."""
@@ -4305,7 +4453,7 @@ def threads_auth():
     # Plain Connect makes exactly the call it always made; only the engagement
     # reconnect, and the reply-permission one for links posted as the first
     # reply, ask for more.
-    engage_scopes = _outreach_engage_scopes('threads') or _threads_reply_scopes()
+    engage_scopes = _outreach_engage_scopes('threads') or _threads_reply_scopes() or _results_scopes('threads')
     auth_url, state = (client.get_authorization_url(scopes=engage_scopes) if engage_scopes
                        else client.get_authorization_url())
     session['threads_oauth_state'] = state
@@ -4606,7 +4754,7 @@ def instagram_auth():
 
     # Plain Connect makes exactly the call it always made; only the engagement
     # reconnect asks for more.
-    engage_scopes = _outreach_engage_scopes('instagram')
+    engage_scopes = _outreach_engage_scopes('instagram') or _results_scopes('instagram')
     auth_url, state = (client.get_authorization_url(scopes=engage_scopes) if engage_scopes
                        else client.get_authorization_url())
     session['instagram_oauth_state'] = state
@@ -4844,7 +4992,7 @@ def facebook_auth():
 
     # Plain Connect makes exactly the call it always made; only the engagement
     # reconnect asks for more.
-    engage_scopes = _outreach_engage_scopes('facebook')
+    engage_scopes = _outreach_engage_scopes('facebook') or _results_scopes('facebook')
     auth_url, state = (client.get_authorization_url(scopes=engage_scopes) if engage_scopes
                        else client.get_authorization_url())
     session['facebook_oauth_state'] = state
@@ -5572,6 +5720,7 @@ def _publish_scheduled_entry(post):
     if result['success']:
         update_scheduled_post_status(
             post['id'], status='posted', linkedin_post_urn=result['permalink'],
+            platform_post_id=result.get('post_id'),
         )
         if post['social_post_id']:
             mark_social_post_used(post['social_post_id'], True)
@@ -6539,8 +6688,13 @@ def compose_page():
     # Curated, named prompts from the reusable library
     library_prompts_list = _serialize_library_prompts()
 
+    # "Write more like this" on the Results page opens the prompt already filled in.
+    like_id = request.args.get('like', type=int)
+    like = post_results.find_scored(like_id) if like_id else None
+
     return render_template(
         'compose.html',
+        starting_prompt=post_results.write_more_like(like) if like else '',
         post_groups=post_groups,
         group_total=len(groups),
         platform_totals=platform_totals,
@@ -10791,6 +10945,7 @@ def _publish_standalone_row(post, account_id=None):
             status='posted',
             linkedin_post_urn=result.get('permalink'),
             account_id=result.get('account_id'),
+            platform_post_id=result.get('post_id'),
         )
     return result
 
@@ -10854,6 +11009,7 @@ def _compose_publish_one(post_id, platform):
             status='posted',
             linkedin_post_urn=result.get('permalink'),
             account_id=result.get('account_id'),
+            platform_post_id=result.get('post_id'),
         )
     else:
         app.logger.warning(
@@ -10899,6 +11055,7 @@ def _publish_social_post(post_id, platform):
             status='posted',
             linkedin_post_urn=result.get('permalink'),
             account_id=result.get('account_id'),
+            platform_post_id=result.get('post_id'),
         )
     else:
         app.logger.warning(
@@ -13044,6 +13201,32 @@ def _threads_reply_scopes():
                                         ["threads_manage_replies"])
 
 
+def _results_scopes(platform: str):
+    """The scopes for "Reconnect" on the Results page (``?results=1``), or None.
+
+    One new permission on top of the configured ones. A sign-in replaces the last
+    one, so what is working today (links as replies, Outreach engagement, DMs) is
+    asked for again rather than lost. Nothing else is: Meta refuses the whole
+    sign-in over one permission the app does not have.
+    """
+    if request.args.get('results') != '1':
+        return None
+    configured = {"threads": threads_client_module.THREADS_SCOPES,
+                  "instagram": instagram_client_module.INSTAGRAM_SCOPES,
+                  "facebook": facebook_client_module.FACEBOOK_SCOPES}[platform]
+    in_use = []
+    if platform == 'threads' and any(a['link_in_comment'] for a in list_social_accounts('threads')):
+        in_use.append('threads_manage_replies')
+    runtime = get_outreach_profile()['runtime_state']
+    working = {key.split(':')[0] for key, entry in (runtime.get('sources') or {}).items()
+               if entry.get('state') == 'ok'}
+    if platform in working and platform in (runtime.get('engage_requested') or {}):
+        in_use += outreach_social.ENGAGE_SCOPES[platform]
+    if f"{platform}_dm" in working:
+        in_use += outreach_social.DM_SCOPES[platform]
+    return outreach_social.merge_scopes(configured, in_use + post_results.RESULTS_SCOPES[platform])
+
+
 def _outreach_engage_scopes(platform: str):
     """The scopes for an OAuth start: the configured ones, plus the engagement
     ones when the owner pressed "Reconnect with engagement permissions"."""
@@ -14871,6 +15054,12 @@ def start_workers():
     if outreach_worker.enabled():
         threading.Thread(target=outreach_worker.worker_loop, daemon=True).start()
         app.logger.info("Outreach worker started")
+
+    # Results worker: reads how published posts did. It only reads, and X, which
+    # charges per post, stays off until the owner sets a daily limit.
+    if post_results.enabled():
+        threading.Thread(target=post_results.worker_loop, daemon=True).start()
+        app.logger.info("Results worker started")
 
     # One-time backfill for YouTube channel names
     backfill_thread = threading.Thread(target=_backfill_youtube_channels_bg, daemon=True)

@@ -840,6 +840,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _init_outreach_tables(conn)
         _init_inbox_tables(conn)
         _init_brand_tables(conn)
+        _init_results_tables(conn)
         conn.commit()
 
 
@@ -2652,6 +2653,7 @@ def add_scheduled_post(
     status: str = "pending",
     linkedin_post_urn: str | None = None,
     account_id: int | None = None,
+    platform_post_id: str | None = None,
     db_path: str = DB_PATH,
 ) -> int:
     """Add a post to the schedule queue. Returns the scheduled post id.
@@ -2660,7 +2662,8 @@ def add_scheduled_post(
     entry. Left out, it is filled from the platform's default account at queue
     time so the queue row records a concrete target instead of re-deciding one
     later, which is what lets two accounts on the same platform sit in the queue
-    side by side.
+    side by side. ``platform_post_id`` is the platform's own id of a post that is
+    already out, which its results are looked up by.
     """
     created_at = datetime.utcnow().isoformat(timespec="seconds")
     posted_at = created_at if status == "posted" else None
@@ -2671,11 +2674,11 @@ def add_scheduled_post(
             """
             INSERT INTO scheduled_posts
                 (social_post_id, article_id, standalone_post_id, post_type, platform, scheduled_for,
-                 status, linkedin_post_urn, created_at, posted_at, account_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 status, linkedin_post_urn, created_at, posted_at, account_id, platform_post_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (social_post_id, article_id, standalone_post_id, post_type, platform, scheduled_for, 
-             status, linkedin_post_urn, created_at, posted_at, account_id),
+             status, linkedin_post_urn, created_at, posted_at, account_id, platform_post_id),
         )
         conn.commit()
         return cur.lastrowid
@@ -3055,7 +3058,8 @@ def update_scheduled_post_time(
         return cur.rowcount > 0
 
 
-def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH) -> int:
+def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH,
+                                 keep_order: bool = False) -> int:
     """Redistribute all pending posts for a platform to use the earliest available slots.
     
     This should be called when:
@@ -3068,6 +3072,8 @@ def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH) -> int:
     Args:
         platform: The platform to redistribute ('linkedin' or 'threads')
         db_path: Database path
+        keep_order: Keep the posts in the order they are queued now, instead of
+            the order they were created in, so a queue sorted by hand stays sorted.
         
     Returns:
         Number of posts redistributed
@@ -3078,10 +3084,10 @@ def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH) -> int:
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
-            """
+            f"""
             SELECT id FROM scheduled_posts
             WHERE platform = ? AND status = 'pending'
-            ORDER BY created_at ASC
+            ORDER BY {'scheduled_for ASC, id' if keep_order else 'created_at'} ASC
             """,
             (platform,),
         )
@@ -3220,6 +3226,7 @@ def update_scheduled_post_status(
     status: str,
     linkedin_post_urn: str | None = None,
     error_message: str | None = None,
+    platform_post_id: str | None = None,
     db_path: str = DB_PATH,
 ) -> None:
     """Update the status of a scheduled post."""
@@ -3234,10 +3241,11 @@ def update_scheduled_post_status(
                 status = ?,
                 linkedin_post_urn = ?,
                 error_message = ?,
-                posted_at = ?
+                posted_at = ?,
+                platform_post_id = ?
             WHERE id = ?
             """,
-            (status, linkedin_post_urn, error_message, posted_at, scheduled_id),
+            (status, linkedin_post_urn, error_message, posted_at, platform_post_id, scheduled_id),
         )
         conn.commit()
 
@@ -8244,3 +8252,113 @@ def published_copy(account_ids, per_platform: int = 5, db_path: str = DB_PATH) -
         counts[row["platform"]] = counts.get(row["platform"], 0) + 1
         found.append(dict(row, content=text))
     return found
+
+
+# --- Results: how published posts did ---
+#
+# scheduled_posts doubles as the posting history, so a result hangs off its row.
+# platform_post_id is the platform's own id for the post: NULL means nobody has
+# looked for it yet, '' means it was looked for and is not there (deleted, or
+# posted from another login).
+#
+# post_metrics holds one row per reading. A number the platform did not give is
+# NULL, never 0: "no views reported" and "nobody saw it" are different answers.
+
+METRIC_FIELDS = ("views", "likes", "comments", "shares", "saves", "clicks")
+
+
+def _init_results_tables(conn) -> None:
+    """Create the results table and the post id column. Safe to repeat."""
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(scheduled_posts)")]
+    if "platform_post_id" not in columns:
+        conn.execute("ALTER TABLE scheduled_posts ADD COLUMN platform_post_id TEXT")
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS post_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scheduled_post_id INTEGER NOT NULL,
+            taken_at TEXT NOT NULL,
+            hours_after REAL NOT NULL,
+            {", ".join(f"{name} INTEGER" for name in METRIC_FIELDS)},
+            raw TEXT,
+            note TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_post_metrics_post "
+                 "ON post_metrics(scheduled_post_id, hours_after)")
+
+
+def add_post_metrics(scheduled_post_id: int, hours_after: float, metrics: dict | None = None,
+                     raw: dict | None = None, note: str | None = None,
+                     db_path: str = DB_PATH) -> int:
+    """Store one reading. ``note`` 'gone' says the post is no longer there to read."""
+    metrics = metrics or {}
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            f"INSERT INTO post_metrics (scheduled_post_id, taken_at, hours_after, "
+            f"{', '.join(METRIC_FIELDS)}, raw, note) "
+            f"VALUES (?, ?, ?, {', '.join('?' for _ in METRIC_FIELDS)}, ?, ?)",
+            (scheduled_post_id, datetime.utcnow().isoformat(timespec="seconds"), hours_after,
+             *(metrics.get(name) for name in METRIC_FIELDS), json.dumps(raw) if raw else None, note))
+        conn.commit()
+        return cur.lastrowid
+
+
+def list_published_posts(platform: str | None = None, measured: bool = False,
+                         db_path: str = DB_PATH) -> List[dict]:
+    """Every published post, newest first, with its latest reading.
+
+    With ``measured`` the reading is the latest one that has views, and posts
+    with none are left out. Without it the reading is simply the latest, which
+    is what decides whether another is due.
+    """
+    reading = "views IS NOT NULL" if measured else "1"
+    sql = f"""
+        SELECT s.id, s.platform, s.account_id, s.posted_at, s.linkedin_post_urn AS link,
+               s.platform_post_id, s.standalone_post_id,
+               COALESCE(p.content, a.content) AS content,
+               COALESCE(p.image_url, a.image_url) AS image_url,
+               p.video_url, p.ig_post_type,
+               m.hours_after, m.taken_at, m.note, {", ".join(f"m.{f}" for f in METRIC_FIELDS)}
+        FROM scheduled_posts s
+        LEFT JOIN standalone_posts p ON p.id = s.standalone_post_id
+        LEFT JOIN social_posts a ON a.id = s.social_post_id
+        {"" if measured else "LEFT "}JOIN post_metrics m ON m.id = (
+            SELECT id FROM post_metrics
+            WHERE scheduled_post_id = s.id AND {reading}
+            ORDER BY hours_after DESC, id DESC LIMIT 1)
+        WHERE s.status = 'posted' AND s.posted_at IS NOT NULL
+        {"AND s.platform = ?" if platform else ""}
+        ORDER BY s.posted_at DESC, s.id DESC
+    """
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(sql, (platform,) if platform else ())]
+
+
+def set_platform_post_ids(ids: Dict[int, str], db_path: str = DB_PATH) -> None:
+    """Record the platform's id for published posts: ``{scheduled post id: platform id}``."""
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany("UPDATE scheduled_posts SET platform_post_id = ? WHERE id = ?",
+                         [(value, key) for key, value in ids.items()])
+        conn.commit()
+
+
+def get_app_setting(key: str, default=None, db_path: str = DB_PATH):
+    """A JSON value kept in schedule_settings, or ``default``."""
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT setting_value FROM schedule_settings WHERE setting_key = ?",
+                           (key,)).fetchone()
+    return _json_or(row[0], default) if row else default
+
+
+def set_app_setting(key: str, value, db_path: str = DB_PATH) -> None:
+    """Keep a JSON value in schedule_settings."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO schedule_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, "
+            "updated_at = excluded.updated_at", (key, json.dumps(value), now))
+        conn.commit()

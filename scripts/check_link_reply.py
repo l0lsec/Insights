@@ -51,7 +51,7 @@ from check_link_comment import card_soup, fn_source, hidden  # noqa: E402
 
 LEGACY_RESULT_KEYS = {
     "success", "platform", "platform_name", "account_id", "account_label",
-    "permalink", "error", "needs_reconnect", "permanent",
+    "permalink", "post_id", "error", "needs_reconnect", "permanent",
 }
 TOKENS = {
     "client": "LINK_REPLY_CLIENT_OK", "publish": "LINK_REPLY_PUBLISH_OK",

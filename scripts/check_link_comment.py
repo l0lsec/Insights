@@ -58,7 +58,7 @@ from _link_comment_gate import (  # noqa: E402
 
 LEGACY_RESULT_KEYS = {
     "success", "platform", "platform_name", "account_id", "account_label",
-    "permalink", "error", "needs_reconnect", "permanent",
+    "permalink", "post_id", "error", "needs_reconnect", "permanent",
 }
 TOKENS = {
     "client": "LINK_COMMENT_CLIENT_OK", "split": "LINK_COMMENT_SPLIT_OK",

@@ -1,0 +1,304 @@
+{% extends "base.html" %}
+{% block title %}Results | Insights{% endblock %}
+{% block header %}Results{% endblock %}
+{% block subtitle %}<p class="page-subtitle">What worked, what those posts share, and when to post more of them.</p>{% endblock %}
+{% block page_actions %}
+{% if any_read %}<button type="button" class="btn btn-outline-primary" id="read-btn">Read new results</button>{% endif %}
+{% endblock %}
+
+{# Two states. Before anything is read, the page is only about switching that on.
+   After, the findings lead and the connections move to the end. #}
+
+{% macro ago(at) %}{% if at %}<time datetime="{{ at }}" class="ago"></time>{% endif %}{% endmacro %}
+
+{% macro source_rows() %}
+{% for s in sources %}
+<div class="result-source" data-platform="{{ s.platform }}">
+    <div class="result-source-text">
+        <strong>{{ s.name }}</strong> <span class="text-muted">{{ s.label }}</span>
+        <div class="small">
+            {% if s.state == 'unavailable' %}Not available. {{ s.message }}
+            {% elif s.state == 'off' %}Off. X charges to read results, at most ${{ '%.3f'|format(cost_per_post) }} a post.
+                Reading the {{ s.published }} post{{ '' if s.published == 1 else 's' }} already out costs up to ${{ '%.2f'|format(s.catch_up) }} once.
+                Set what it may cost a day to switch it on.
+            {% elif s.state == 'needs_reconnect' %}{{ s.message }} Reconnect it, signed in as {{ s.label }}.
+            {% elif s.state == 'needs_permission' %}{{ s.message }}
+                Reconnect to allow it. If {{ s.name }} refuses, add <code>{{ s.permission }}</code> to your Meta app first.
+            {% elif s.state == 'views_missing' %}Likes and comments are read, but {{ s.name }} holds back views until you reconnect with <code>{{ s.permission }}</code>.
+            {% elif s.state in ('rate_limited', 'error') %}{{ s.message }}
+            {% elif s.state == 'limit_reached' %}Today's limit is used up, so reading carries on tomorrow.
+            {% elif s.state == 'ok' %}Working. Read {{ ago(s.at) }}.
+            {% else %}Not read yet.{% endif %}
+            {% if s.state != 'unavailable' and s.state != 'off' %}<span class="text-muted">{{ s.read }} of {{ s.published }} posts have results.</span>{% endif %}
+        </div>
+        {% if s.platform == 'twitter' and s.state != 'needs_reconnect' %}
+        <form class="x-limit-form mt-2" novalidate>
+            <label class="form-label small mb-1" for="x-limit">Most to spend a day, in dollars</label>
+            <div class="d-flex gap-2 align-items-start">
+                <div><input type="text" inputmode="decimal" class="form-control" id="x-limit" name="dollars" size="6"
+                       value="{{ '%.2f'|format(s.daily_limit) if s.daily_limit else '' }}" placeholder="0.50"></div>
+                <button type="submit" class="btn btn-outline-primary">{{ 'Change' if s.daily_limit else 'Switch on' }}</button>
+            </div>
+            {% if s.daily_limit %}<div class="form-text">Up to ${{ '%.2f'|format(s.spent) }} used today. 0 switches it off.</div>{% endif %}
+        </form>
+        {% endif %}
+    </div>
+    {% if s.reconnect %}<a class="btn {{ 'btn-outline-primary' if any_read or not loop.first else 'btn-primary' }}" href="{{ s.reconnect }}">Reconnect {{ s.name }}</a>{% endif %}
+</div>
+{% endfor %}
+{% endmacro %}
+
+{% macro verdict(row) %}
+{% if row.verdict == 'better' %}<span class="verdict verdict-better">▲ {{ '%.1f'|format(row.lift) }} times the rest</span>
+{% elif row.verdict == 'worse' %}<span class="verdict verdict-worse">▼ {{ '%.1f'|format(row.lift) }} times the rest</span>
+{% elif row.verdict == 'same' %}<span class="text-muted">No clear difference</span>
+{% elif row.verdict == 'alone' %}<span class="text-muted">Nearly all your posts are, so nothing to compare with</span>
+{% else %}<span class="text-muted">Too few posts to say</span>{% endif %}
+{% endmacro %}
+
+{% block content %}
+<style>
+    .result-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; margin-bottom: 1.25rem; }
+    .result-source { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: flex-start; justify-content: space-between; padding: 1rem 0; border-top: 1px solid var(--line); }
+    .result-source:first-of-type { border-top: 0; }
+    .result-source-text { flex: 1 1 20rem; min-width: 0; overflow-wrap: anywhere; }
+    .result-filters { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; margin-bottom: 1.25rem; }
+    .result-post { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .25rem 1.25rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+    .result-post:first-of-type { border-top: 0; padding-top: 0; }
+    .result-times { font-size: 1.5rem; font-weight: 600; line-height: 1.1; }
+    .result-times small { display: block; font-size: .75rem; font-weight: 400; color: var(--muted); }
+    .result-words { white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .verdict { font-weight: 600; }
+    .verdict-better { color: var(--ok); }
+    .verdict-worse { color: var(--danger); }
+    .result-table { width: 100%; }
+    .result-table th { font-weight: 600; font-size: .85rem; color: var(--muted); }
+    .result-table td, .result-table th { padding: .5rem .75rem .5rem 0; border-top: 1px solid var(--line); vertical-align: top; }
+    .result-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    .hours { position: relative; display: flex; gap: 2px; height: 190px; margin: 2.25rem 0 .25rem 2rem; border-bottom: 1px solid var(--line-strong); }
+    .hour { position: relative; flex: 1 1 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; }
+    .hour-bar { width: 100%; max-width: 24px; border-radius: 4px 4px 0 0; background: var(--brand-300); }
+    .hour-cap { display: block; margin: -1.4rem -1rem 0; text-align: center; font-size: .8rem; font-weight: 600; color: var(--text); }
+    .hour-better .hour-bar { background: var(--brand-500); }
+    .hour-worse .hour-bar { background: var(--muted); }
+    .hour-thin .hour-bar { background: var(--line); }
+    .hour:hover .hour-bar, .hour:focus-visible .hour-bar { filter: brightness(.88); }
+    .hour-tip { display: none; position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); z-index: 5; width: max-content; max-width: 13rem; background: var(--ink-800); color: var(--surface); border-radius: 8px; padding: .4rem .6rem; font-size: .8rem; pointer-events: none; }
+    .hour:first-of-type .hour-tip, .hour:nth-of-type(2) .hour-tip { left: 0; transform: none; }
+    .hour:last-of-type .hour-tip, .hour:nth-last-of-type(2) .hour-tip { left: auto; right: 0; transform: none; }
+    .hour:hover .hour-tip, .hour:focus-visible .hour-tip { display: block; }
+    .hour-tip strong { display: block; }
+    .hours-usual { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--muted); font-size: .75rem; color: var(--muted); pointer-events: none; }
+    .hours-usual span { position: absolute; right: 0; bottom: 2px; background: var(--surface); padding: 0 .25rem; }
+    .hour-names { display: flex; gap: 2px; margin-left: 2rem; font-size: .72rem; color: var(--muted); }
+    .hour-names span { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; white-space: nowrap; }
+    .hours-key { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; font-size: .82rem; color: var(--muted); margin-top: .75rem; }
+    .hours-key i { display: inline-block; width: .75rem; height: .75rem; border-radius: 3px; margin-right: .4rem; vertical-align: -1px; }
+    .time-change { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1rem; margin-top: .75rem; }
+    @media (max-width: 575px) {
+        .result-post { grid-template-columns: 1fr; }
+        .hour-names span:nth-child(even) { visibility: hidden; }
+        .hours, .hour-names { margin-left: 0; }
+    }
+</style>
+
+{% if connected %}<div class="alert alert-success">Reconnected. Press {{ 'Read new results' if any_read else 'Read results' }} to start.</div>{% endif %}
+
+{% if not sources %}
+<div class="result-card">
+    <h2 class="h5">Nothing to measure yet</h2>
+    <p>Results appear here after your first posts go out.</p>
+    <a class="btn btn-primary" href="{{ url_for('compose_page') }}">Write a post</a>
+</div>
+
+{% elif not any_read %}
+{% set ready = sources|rejectattr('reconnect')|rejectattr('state', 'in', ['unavailable', 'off'])|list %}
+<div class="result-card">
+    <h2 class="h5">See how your posts did</h2>
+    <p>You have {{ sources|sum(attribute='published') }} posts out. Insights can read their views, likes, comments and shares, then
+        show you what worked and when to post. It only reads, and it carries on by itself every few minutes.</p>
+    {% if ready %}<button type="button" class="btn btn-primary mb-3" id="read-btn">Read results</button>{% endif %}
+    {{ source_rows() }}
+</div>
+
+{% else %}
+<div class="result-filters">
+    <div class="nav nav-pills" role="group" aria-label="Platform">
+        {% for key, name in tabs %}
+        <a class="nav-link{% if key == platform %} active{% endif %}" href="{{ url_for('results_page', platform=key, days=days) }}"{% if key == platform %} aria-current="true"{% endif %}>{{ name }}</a>
+        {% endfor %}
+    </div>
+    <div class="nav nav-pills" role="group" aria-label="Period">
+        {% for key, name in periods.items() %}
+        <a class="nav-link{% if key == days %} active{% endif %}" href="{{ url_for('results_page', platform=platform, days=key) }}"{% if key == days %} aria-current="true"{% endif %}>{{ name }}</a>
+        {% endfor %}
+    </div>
+</div>
+
+{% if not report.measured %}
+<div class="result-card" id="no-results">
+    <h2 class="h5">No {{ report.name }} results for this period yet</h2>
+    <p class="mb-0">A post counts once it has been out for a day. {{ report.name }}'s connection is at the bottom of this page.</p>
+</div>
+{% else %}
+<p id="measured"><strong>{{ '{:,}'.format(report.measured) }}</strong> {{ report.name }} post{{ '' if report.measured == 1 else 's' }} measured.
+    A usual one gets <strong>{{ '{:,}'.format(report.typical) }}</strong> view{{ '' if report.typical == 1 else 's' }}.</p>
+
+<section class="result-card" id="best-posts">
+    <h2 class="h5">What worked best</h2>
+    <p class="text-muted">Each post against what the account usually got around the same time.</p>
+    {% for p in report.best[:5] %}
+    <article class="result-post">
+        <div class="result-times">{{ '%.1f'|format(p.times) }}×<small>the usual</small></div>
+        <div>
+            <div class="result-words">{{ p.content or '(no words)' }}</div>
+            <div class="small text-muted mt-1">{{ '{:,}'.format(p.views) }} view{{ '' if p.views == 1 else 's' }}{% for key in ['likes', 'comments', 'shares', 'saves'] %}{% if p[key] is not none %}, {{ '{:,}'.format(p[key]) }} {{ key[:-1] if p[key] == 1 else key }}{% endif %}{% endfor %}
+                · {{ p.when.strftime('%b') }} {{ p.when.day }}, {{ p.when.year }} at {{ p.when.strftime('%I:%M %p').lstrip('0') }}{% if account_names.get(p.account_id) %} · {{ account_names[p.account_id] }}{% endif %}
+                {% if p.link and p.link.startswith('https://') %}· <a href="{{ p.link }}" target="_blank" rel="noopener noreferrer">See it</a>{% endif %}</div>
+            {% if p.content %}<a class="btn {{ 'btn-primary' if loop.first else 'btn-outline-primary' }} mt-2" href="{{ url_for('compose_page', like=p.id) }}">Write more like this</a>{% endif %}
+        </div>
+    </article>
+    {% endfor %}
+</section>
+
+<section class="result-card" id="kinds">
+    <h2 class="h5">What they share</h2>
+    {% if report.enough %}
+    <table class="result-table">
+        <thead><tr><th scope="col">Posts</th><th scope="col" class="num">How many</th><th scope="col">Compared with your others</th></tr></thead>
+        <tbody>{% for row in report.kinds %}<tr><td>{{ row.label }}</td><td class="num">{{ '{:,}'.format(row.posts) }}</td><td>{{ verdict(row) }}</td></tr>{% endfor %}</tbody>
+    </table>
+    <p class="small text-muted mb-0">Called better or worse only when luck is an unlikely reason.</p>
+    {% else %}
+    <p class="mb-0">{{ report.needed }} more measured post{{ '' if report.needed == 1 else 's' }} and Insights can tell a pattern from luck.</p>
+    {% endif %}
+</section>
+
+<section class="result-card" id="times">
+    <h2 class="h5">When to post on {{ report.name }}</h2>
+    {% if not report.enough %}
+    <p class="mb-0">No answer yet. It takes {{ report.needed }} more measured post{{ '' if report.needed == 1 else 's' }}: with fewer, the best hour is just a lucky one.</p>
+    {% else %}
+    {% set better = report.hours|selectattr('verdict', 'equalto', 'better')|list %}
+    {% set worse = report.hours|selectattr('verdict', 'equalto', 'worse')|list %}
+    <p id="times-answer">
+        {% if better %}<strong>{{ better|map(attribute='label')|join(', ') }}</strong> {{ 'does' if better|length == 1 else 'do' }} clearly better than your other hours.{% endif %}
+        {% if worse %}<strong>{{ worse|map(attribute='label')|join(', ') }}</strong> {{ 'does' if worse|length == 1 else 'do' }} clearly worse.{% endif %}
+        {% if not better and not worse %}No hour stands out. Your posts do about as well whenever they go out, so the times you have are fine.{% endif %}
+    </p>
+    {% set top = [report.hours|map(attribute='times')|max, 1.5]|max %}
+    <div class="hours" role="group" aria-label="Views by hour of the day, against the usual">
+        {% for row in report.hours %}
+        <div class="hour hour-{{ row.verdict }}" tabindex="0" role="img" aria-label="{{ row.label }}: {{ '%.2f'|format(row.times) }} times the usual, {{ row.posts }} posts">
+            <div class="hour-bar" style="height: {{ (row.times / top * 100)|round(1) }}%">{% if row.verdict in ('better', 'worse') %}<span class="hour-cap" aria-hidden="true">{{ '%.1f'|format(row.times) }}×</span>{% endif %}</div>
+            <div class="hour-tip" aria-hidden="true"><strong>{{ '%.2f'|format(row.times) }}× the usual</strong>{{ row.label }}, {{ row.posts }} post{{ '' if row.posts == 1 else 's' }}{% if row.verdict == 'thin' %}: too few to say{% elif row.verdict == 'same' %}: no clear difference{% endif %}</div>
+        </div>
+        {% endfor %}
+        <div class="hours-usual" style="bottom: {{ (1 / top * 100)|round(1) }}%"><span>Your usual, 1×</span></div>
+    </div>
+    <div class="hour-names" aria-hidden="true">{% for row in report.hours %}<span>{{ row.label }}</span>{% endfor %}</div>
+    <div class="hours-key">
+        <span><i style="background: var(--brand-500)"></i>Clearly better</span>
+        <span><i style="background: var(--brand-300)"></i>No clear difference</span>
+        <span><i style="background: var(--muted)"></i>Clearly worse</span>
+        <span><i style="background: var(--line)"></i>Too few posts</span>
+    </div>
+    <details class="mt-3"><summary>See the numbers</summary>
+        <table class="result-table mt-2">
+            <thead><tr><th scope="col">Hour</th><th scope="col" class="num">Posts</th><th scope="col" class="num">Against the usual</th><th scope="col">Compared with your other hours</th></tr></thead>
+            <tbody>{% for row in report.hours %}<tr><td>{{ row.label }}</td><td class="num">{{ row.posts }}</td><td class="num">{{ '%.2f'|format(row.times) }}×</td><td>{{ verdict(row) }}</td></tr>{% endfor %}</tbody>
+        </table>
+    </details>
+    {% if report.changes %}
+    <h3 class="h6 mt-4">Suggested changes</h3>
+    {% for c in report.changes %}
+    <div class="time-change" data-action="{{ c.action }}" data-hour="{{ c.hour }}">
+        <div>{% if c.action == 'add' %}Also post at <strong>{{ c.label }}</strong>. {{ report.name }} has no time then, and posts that went out then did {{ '%.1f'|format(c.lift) }} times as well.
+            {% else %}Stop posting at <strong>{{ c.label }}</strong>. Posts then get {{ '%.1f'|format(c.lift) }} times the views of your other hours. Other platforms keep the time.{% endif %}
+            <span class="text-muted">From {{ c.posts }} posts. Queued {{ report.name }} posts move to fit, in the same order.</span></div>
+        <button type="button" class="btn btn-outline-primary change-btn" data-words="{{ report.name }} {{ 'also posts' if c.action == 'add' else 'no longer posts' }} at {{ c.label }}.">{{ 'Add this time' if c.action == 'add' else 'Stop this time' }}</button>
+    </div>
+    {% endfor %}
+    {% endif %}
+    {% endif %}
+</section>
+{% endif %}
+
+<section class="result-card" id="sources">
+    <h2 class="h5">Where these numbers come from</h2>
+    <p class="text-muted">Each post is read after 1 hour, then 1, 3, 7 and 30 days (X after 1 and 7 days, because it charges). Meta's numbers can run up to two days late.</p>
+    {{ source_rows() }}
+</section>
+{% endif %}
+
+<script>
+const RESULTS = { platform: {{ platform|tojson }}, days: {{ days|tojson }} };
+
+async function resultsPost(url, fields, keepalive) {
+    const body = new FormData();
+    Object.entries(fields || {}).forEach(([key, value]) => body.append(key, value));
+    const res = await fetch(url, { method: 'POST', body, keepalive: !!keepalive, headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data.error) return data;
+    const error = new Error(data.error || `Request failed (${res.status})`);
+    if (data.error) error.userMessage = data.error;
+    error.field = data.field;
+    throw error;
+}
+
+function sayAgo(iso, now) {
+    const minutes = Math.max(0, Math.round((now - new Date(iso)) / 60000));
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+    return `${Math.round(hours / 24)} days ago`;
+}
+document.querySelectorAll('.ago').forEach(el => { el.textContent = sayAgo(el.dateTime, new Date()); });
+
+function readMessage(data) {
+    if (!data.read) return 'Nothing new to read right now.';
+    const left = data.left ? ` ${data.left} more are read in the background over the next hours.` : '';
+    return `Read ${data.read} post${data.read === 1 ? '' : 's'}.${left}`;
+}
+
+const readButton = document.getElementById('read-btn');
+if (readButton) readButton.addEventListener('click', () => {
+    Insights.busy(readButton, resultsPost('{{ url_for("results_read") }}'), { label: 'Reading…' }).then(data => {
+        Insights.toast(readMessage(data), data.read ? 'success' : 'info');
+        // Reload either way: an account that refused now says why.
+        setTimeout(() => window.location.assign('{{ url_for("results_page") }}' + window.location.search.replace(/[?&]connected=1/, '')), 1800);
+    }).catch(error => Insights.toast(Insights.explain(error, 'Could not read results.'), 'error'));
+});
+
+document.querySelectorAll('.x-limit-form').forEach(form => form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = form.querySelector('input');
+    Insights.fieldError(input, '');
+    Insights.busy(form.querySelector('button'), resultsPost('{{ url_for("results_x_limit") }}', { dollars: input.value }), { label: 'Saving…' })
+        .then(data => {
+            Insights.toast(data.message, 'success');
+            setTimeout(() => window.location.reload(), 1200);
+        })
+        .catch(error => {
+            if (error.field) Insights.fieldError(input, error.userMessage, { focus: true });
+            else Insights.toast(Insights.explain(error, 'Could not save the limit.'), 'error');
+        });
+}));
+
+document.querySelectorAll('.change-btn').forEach(button => button.addEventListener('click', async () => {
+    const card = button.closest('.time-change');
+    const result = await Insights.deferred(o => resultsPost('{{ url_for("results_change_times") }}', {
+        platform: RESULTS.platform, days: RESULTS.days, action: card.dataset.action, hour: card.dataset.hour,
+    }, o.keepalive), {
+        message: button.dataset.words,
+        hide: () => { card.hidden = true; },
+        restore: () => { card.hidden = false; },
+        failMessage: 'Your posting times did not change.',
+    });
+    if (!result.committed) return;
+    Insights.done(result.value.message, { label: 'Open Schedule', href: '{{ url_for("schedule_list") }}' });
+}));
+</script>
+{% endblock %}

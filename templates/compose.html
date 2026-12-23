@@ -1859,7 +1859,21 @@ function openImageLightbox(imageUrl) {
     new bootstrap.Modal(document.getElementById('imageLightboxModal')).show();
 }
 
+// "Write more like this" on the Results page lands here with the prompt filled in.
+const STARTING_PROMPT = {{ starting_prompt|default('')|tojson }};
+
+function openStartingPrompt(prompt) {
+    if (!prompt) return;
+    document.getElementById('freeform-tab').click();
+    const input = document.getElementById('freeform-input');
+    input.value = prompt;
+    input.rows = 10;
+    input.scrollIntoView({ block: 'center' });
+    Insights.toast('Your prompt is ready. Tick where it goes, then press Generate.', 'info');
+}
+
 document.addEventListener('DOMContentLoaded', function() {
+    openStartingPrompt(STARTING_PROMPT);
     applyPostFilters();
     checkLinkedInStatus();
     checkThreadsStatus();
