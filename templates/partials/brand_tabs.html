@@ -1,0 +1,10 @@
+{# One tab per brand, for a page that is about one of them. Nothing with a single brand. #}
+{% macro brand_tabs(brands, current, endpoint) %}
+{% if brands|length > 1 %}
+<div class="nav nav-pills" role="group" aria-label="Brand">
+    {% for b in brands %}
+    <a class="nav-link{% if b.id == current.id %} active{% endif %}" href="{{ url_for(endpoint, brand=b.id, **kwargs) }}"{% if b.id == current.id %} aria-current="true"{% endif %}>{{ b.name }}</a>
+    {% endfor %}
+</div>
+{% endif %}
+{% endmacro %}

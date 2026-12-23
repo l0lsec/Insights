@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% from "partials/brand_tabs.html" import brand_tabs %}
+{% block title %}Strategy | Insights{% endblock %}
+{% block header %}Strategy{% endblock %}
+{% block subtitle %}<p class="page-subtitle">What {{ brand.name }} posts about, and how much. Your plan is filled from this.</p>{% endblock %}
+{% block page_actions %}<a class="btn btn-outline-secondary" href="{{ url_for('plan_page', brand=brand.id) }}">Back to the plan</a>{% endblock %}
+
+{% block content %}
+<style>
+    .plan-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; margin-bottom: 1.25rem; max-width: 52rem; }
+    .pillar { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) 6.5rem auto; gap: .5rem .75rem; align-items: start; padding: .75rem 0; border-top: 1px solid var(--line); }
+    .pillar:first-child { border-top: 0; }
+    .mix-row { display: grid; grid-template-columns: minmax(8rem, 1fr) repeat(2, 8rem); gap: .5rem 1rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
+    @media (max-width: 575px) {
+        .pillar { grid-template-columns: minmax(0, 1fr) auto; }
+        .pillar > div:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+        .mix-row { grid-template-columns: 1fr 1fr; }
+        .mix-row > div:first-child { grid-column: 1 / -1; }
+    }
+</style>
+<div class="mb-3">{{ brand_tabs(brands, brand, 'plan_strategy') }}</div>
+
+<form id="strategy-form" novalidate>
+    <div class="plan-card">
+        <p class="mb-1"><strong>Who it talks to:</strong> {{ brand.audience or 'Not said yet.' }}</p>
+        <p class="mb-2"><strong>What its posts are for:</strong> {{ brand.goal or 'Not said yet.' }}</p>
+        <a href="{{ url_for('brand_edit', brand_id=brand.id) }}">Change these on the Brand page</a>
+    </div>
+
+    <div class="plan-card">
+        <h2 class="h5">Themes</h2>
+        <p class="text-muted">The few things it keeps coming back to. Three to five work best.</p>
+        <button type="button" class="btn {{ 'btn-outline-primary' if saved else 'btn-primary' }} mb-3" id="draft-btn">{{ 'Suggest new themes' if saved else 'Suggest themes for me' }}</button>
+        <div class="form-text mb-2" id="strategy-wait" role="status"></div>
+        <div id="pillars"></div>
+        <div class="d-flex flex-wrap gap-3 align-items-center mt-2">
+            <button type="button" class="btn btn-outline-secondary" id="add-pillar">Add a theme</button>
+            <span class="text-muted" id="share-total" role="status"></span>
+        </div>
+        <label class="form-label fw-bold mt-4" for="keywords">Words your readers search for <span class="text-muted fw-normal">(optional)</span></label>
+        <input type="text" class="form-control" id="keywords" name="keywords" maxlength="400" value="{{ saved.keywords if saved else '' }}" placeholder="Separate them with commas">
+    </div>
+
+    <div class="plan-card">
+        <h2 class="h5">Posts a week</h2>
+        {% if platforms %}
+        <p class="text-muted">{% if saved %}What is already queued counts towards these.{% else %}Filled in from what each account posted lately, at most one a day. What is already queued counts towards these.{% endif %}</p>
+        {% for key, name, account in platforms %}
+        <div class="mix-row">
+            <div><strong>{{ name }}</strong> <span class="text-muted">{{ account }}</span>{% if limits.get(key) %}<div class="small text-muted">Your daily limit is {{ limits[key] }}.</div>{% endif %}</div>
+            {% for fmt in ['text', 'image'] %}
+            <div>{% if fmt in platform_formats[key] %}
+                <label class="form-label small mb-1" for="mix-{{ key }}-{{ fmt }}">{{ formats[fmt] }}</label>
+                <input type="number" min="0" max="50" inputmode="numeric" class="form-control" id="mix-{{ key }}-{{ fmt }}" name="mix_{{ key }}_{{ fmt }}" value="{{ mix[key].get(fmt, 0) }}">
+            {% endif %}</div>
+            {% endfor %}
+        </div>
+        {% endfor %}
+        {% else %}
+        <p class="mb-0">No account speaks for {{ brand.name }} yet. <a href="{{ url_for('brand_edit', brand_id=brand.id) }}">Tick its accounts</a> to choose how much it posts.</p>
+        {% endif %}
+        <details class="mt-3">
+            <summary>More choices</summary>
+            <div class="row g-3 mt-1">
+                <div class="col-sm-6">
+                    <label class="form-label" for="tone">Mood of the posts</label>
+                    <select class="form-select" id="tone" name="tone">
+                        {% for tone in tones %}<option value="{{ tone }}"{% if saved and saved.tone == tone %} selected{% endif %}>{{ tone|capitalize }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="col-sm-6">
+                    <label class="form-label" for="f-max-cost">Most to spend a day on writing, in dollars</label>
+                    <input type="number" min="0" max="50" step="0.05" inputmode="decimal" class="form-control" id="f-max-cost" name="max_cost_usd" value="{{ '%.2f'|format(saved.max_cost_usd if saved and saved.max_cost_usd is not none else default_cost) }}">
+                    <div class="form-text">Counts everything the AI writes in the background. A Claude or ChatGPT plan costs nothing extra.</div>
+                </div>
+            </div>
+        </details>
+    </div>
+
+    {% if platforms %}
+    <button type="submit" class="btn {{ 'btn-primary' if saved else 'btn-outline-primary' }} btn-lg" id="save-btn">Save strategy</button>
+    {% endif %}
+</form>
+
+<script>
+const PILLARS = {{ (saved.pillars if saved else [])|tojson }};
+const MAX_PILLARS = {{ max_pillars }};
+
+function pillarField(tag, name, label, value, id, extra) {
+    const wrap = document.createElement('div');
+    const caption = document.createElement('label');
+    caption.className = 'form-label small mb-1';
+    caption.htmlFor = id;
+    caption.textContent = label;
+    const input = document.createElement(tag);
+    Object.assign(input, { id, name, value, className: 'form-control', ...extra });
+    wrap.append(caption, input);
+    return wrap;
+}
+
+function readPillars() {
+    return Array.from(document.querySelectorAll('.pillar')).map(row => ({
+        name: row.querySelector('[name=pillar_name]').value,
+        about: row.querySelector('[name=pillar_about]').value,
+        share: row.querySelector('[name=pillar_share]').value,
+    }));
+}
+
+function shareNote(pillars) {
+    const total = pillars.reduce((sum, p) => sum + (parseInt(p.share, 10) || 0), 0);
+    if (!pillars.length) return '';
+    return total === 100 ? 'The shares add up to 100%.' : `The shares add up to ${total}%. Saving scales them to 100%.`;
+}
+
+function drawPillars(pillars) {
+    document.getElementById('pillars').replaceChildren(...pillars.map((p, i) => {
+        const row = document.createElement('div');
+        row.className = 'pillar';
+        const remove = document.createElement('button');
+        Object.assign(remove, { type: 'button', className: 'btn btn-icon btn-danger-quiet mt-4', textContent: '✕' });
+        remove.setAttribute('aria-label', `Remove theme ${i + 1}`);
+        remove.addEventListener('click', () => {
+            const before = readPillars();
+            drawPillars(before.filter((_, n) => n !== i));
+            Insights.toast(`Removed ${before[i].name || 'the theme'}.`, { type: 'success', undo: () => drawPillars(before) });
+        });
+        row.append(
+            pillarField('input', 'pillar_name', 'Theme', p.name, `pillar-name-${i}`, { type: 'text', maxLength: 60 }),
+            pillarField('textarea', 'pillar_about', 'What these posts cover', p.about, `pillar-about-${i}`, { rows: 2, maxLength: 300 }),
+            pillarField('input', 'pillar_share', 'Share, %', p.share, `pillar-share-${i}`, { type: 'number', min: 0, max: 100, inputMode: 'numeric' }),
+            remove);
+        return row;
+    }));
+    showShares();
+}
+
+function showShares() {
+    const pillars = readPillars();
+    document.getElementById('share-total').textContent = shareNote(pillars);
+    document.getElementById('add-pillar').disabled = pillars.length >= MAX_PILLARS;
+}
+
+const form = document.getElementById('strategy-form');
+form.addEventListener('input', (event) => { if (event.target.name === 'pillar_share') showShares(); });
+document.getElementById('add-pillar').addEventListener('click', () => {
+    const pillars = readPillars();
+    const left = 100 - pillars.reduce((sum, p) => sum + (parseInt(p.share, 10) || 0), 0);
+    drawPillars([...pillars, { name: '', about: '', share: Math.max(left, 0) || 20 }]);
+    document.getElementById(`pillar-name-${pillars.length}`).focus();
+});
+
+async function strategyPost(url, body) {
+    const res = await fetch(url, { method: 'POST', body: body || new FormData(), headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data.error) return data;
+    const error = new Error(data.error || `Request failed (${res.status})`);
+    if (data.error) error.userMessage = data.error;
+    error.field = data.field;
+    throw error;
+}
+
+const draftButton = document.getElementById('draft-btn');
+draftButton.addEventListener('click', () => {
+    const wait = document.getElementById('strategy-wait');
+    const keywords = document.getElementById('keywords');
+    wait.textContent = 'Reading your brand and your best posts takes up to a minute. Nothing is saved until you save it.';
+    Insights.busy(draftButton, strategyPost('{{ url_for("plan_strategy_draft", brand_id=brand.id) }}'), { label: 'Thinking…' }).then(data => {
+        const before = { pillars: readPillars(), keywords: keywords.value };
+        drawPillars(data.pillars);
+        if (data.keywords) keywords.value = data.keywords;
+        // The suggestion is there, so saving is now the next step.
+        draftButton.className = 'btn btn-outline-primary mb-3';
+        const save = document.getElementById('save-btn');
+        if (save) save.className = 'btn btn-primary btn-lg';
+        Insights.toast('Themes filled in. Change what is off, then save.', { type: 'success', duration: 15000, undo: () => {
+            drawPillars(before.pillars);
+            keywords.value = before.keywords;
+        } });
+    }).catch(error => Insights.toast(Insights.explain(error, 'Could not suggest themes.'), 'error'))
+      .finally(() => { wait.textContent = ''; });
+});
+
+form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const save = document.getElementById('save-btn');
+    if (!save) return;
+    const cost = document.getElementById('f-max-cost');
+    Insights.fieldError(cost, '');
+    Insights.busy(save, strategyPost('{{ url_for("plan_strategy_save", brand_id=brand.id) }}', new FormData(form)), { label: 'Saving…' })
+        .then(data => { window.location.href = data.redirect; })
+        .catch(error => {
+            if (error.field) { cost.closest('details').open = true; Insights.fieldError(cost, error.userMessage, { focus: true }); }
+            else Insights.toast(Insights.explain(error, 'Could not save the strategy.'), 'error');
+        });
+});
+
+drawPillars(PILLARS);
+</script>
+{% endblock %}

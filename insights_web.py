@@ -12,6 +12,7 @@ try:
 except ImportError:
     pass
 
+import calendar
 import io
 import csv
 import math
@@ -303,6 +304,7 @@ from insights import (
     generate_article,
     generate_social_copy,
     refine_article,
+    TONE_GUIDES,
     # Command Center functions
     generate_posts_from_prompt,
     generate_posts_from_url,
@@ -345,6 +347,7 @@ from outreach_rules import (
 )
 import brand_profile
 import document_extractor
+import month_plan
 import post_results
 from starter_prompts import grouped_starter_prompts
 import linkedin_client
@@ -3876,6 +3879,316 @@ def brand_delete(brand_id):
     return jsonify({"success": True})
 
 
+# ── Plan: a strategy, a month filled from it, and its approval ──────────────
+#
+# month_plan.py does the work. A post reaches the queue only through
+# plan_approve, which only the owner's Approve calls.
+
+_PLAN_STATE_WORDS = {"idea": "Not written yet", "draft": "Waiting for you", "approved": "Approved",
+                     "posted": "Posted", "failed": "Failed"}
+
+
+def _plan_request(brand_id=None):
+    """``(brand, None)`` for a request from the Plan pages, or ``(None, response)``."""
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return None, (jsonify({"error": "Use the Plan page for this"}), 400)
+    if brand_id is None:
+        return None, None
+    brand = database.get_brand(brand_id)
+    if not brand or brand['status'] != 'ready':
+        return None, (jsonify({"error": "That brand no longer exists. Reload the page."}), 404)
+    return brand, None
+
+
+def _plan_brand():
+    """``(the brand the page is about, every ready brand)``; the brand is None before one is set up."""
+    brands = database.list_brands(ready_only=True)
+    wanted = request.args.get('brand', type=int)
+    return next((b for b in brands if b['id'] == wanted), brands[0] if brands else None), brands
+
+
+def _plan_when(iso, short=False) -> str:
+    """A planned time as people say it: "Mon, Jan 4 at 9:45 AM"."""
+    moment = datetime.fromisoformat(iso)
+    clock = moment.strftime('%I:%M %p').lstrip('0')
+    return clock if short else f"{moment.strftime('%a, %b')} {moment.day} at {clock}"
+
+
+def _plan_idea_view(idea) -> dict:
+    """One idea as the Approve page draws it."""
+    accounts = _account_lookup()
+    now = datetime.now().isoformat()
+    posts = []
+    for post in idea['posts']:
+        if post['state'] != idea['state']:
+            continue
+        account = accounts.get(post['account_id'])
+        name = platform_name(post['platform'])
+        posts.append({
+            'platform': post['platform'], 'name': name,
+            'account': account_label(account, post['platform']) if account else name,
+            'handle': (account['handle'] if account else '') or '',
+            'avatar': (account['avatar_url'] if account else '') or '',
+            'text': post['content'] or '', 'image': post['image_url'] or '', 'photo': post['format'] == 'image',
+            'limit': social_publisher.CHAR_LIMITS[post['platform']], 'when': _plan_when(post['when']),
+        })
+    return {
+        'id': idea['id'], 'state': idea['state'], 'pillar': idea['pillar'], 'topic': idea['topic'] or '',
+        'when': _plan_when(idea['when']), 'late': idea['when'] <= now, 'error': idea['error'], 'posts': posts,
+        'problems': [p for post in idea['posts'] if post['state'] == 'draft' for p in month_plan.problems(post)],
+    }
+
+
+def _plan_waiting(brand_id) -> list:
+    """The ideas waiting for the owner, soonest first."""
+    return [i for i in month_plan.ideas(database.list_planned_posts(brand_id)) if i['state'] == 'draft']
+
+
+def _plan_month_arg():
+    """The month being looked at, as 'YYYY-MM'. With nine days or fewer left of this one, the next."""
+    wanted = request.values.get('month') or ''
+    if re.fullmatch(r'20\d\d-(0[1-9]|1[0-2])', wanted):
+        return wanted
+    return (datetime.now() + timedelta(days=9)).strftime('%Y-%m')
+
+
+def _write_plan_in_background(**which):
+    """Write drafts without making the page wait: the next week's, or those ``which`` names."""
+    def _bg():
+        try:
+            month_plan.write_due(**which)
+        except Exception:
+            app.logger.exception("Writing the plan's drafts failed")
+    threading.Thread(target=_bg, daemon=True).start()
+
+
+@app.route('/plan')
+def plan_page():
+    """The calendar: what is planned, what waits for approval, and how full the queue is."""
+    brand, brands = _plan_brand()
+    if not brand:
+        return render_template('plan.html', brand=None, brands=[], strategy=None)
+    month = _plan_month_arg()
+    first = datetime.strptime(month, '%Y-%m').date()
+    view = 'week' if request.args.get('view') == 'week' else 'month'
+    weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(first.year, first.month)
+    today = datetime.now().date()
+    if view == 'week':
+        wanted = request.args.get('week', type=int)
+        if wanted is None or not 0 <= wanted < len(weeks):
+            wanted = next((n for n, week in enumerate(weeks) if today in week), 0)
+        shown = [weeks[wanted]]
+    else:
+        wanted, shown = None, weeks
+    begin, end = weeks[0][0].isoformat(), weeks[-1][-1].isoformat()
+    ideas = [i for i in month_plan.ideas(database.list_planned_posts(brand['id'], begin, end)) if i['state'] != 'skipped']
+    by_day, queued = {}, {}
+    for idea in ideas:
+        idea['time'] = _plan_when(idea['when'], short=True)
+        idea['platforms'] = [platform_name(p['platform']) for p in idea['posts'] if p['state'] != 'skipped']
+        idea['photo'] = any(p['format'] == 'image' for p in idea['posts'])
+        by_day.setdefault(idea['when'][:10], []).append(idea)
+    for row in list_scheduled_posts(status='pending', date_from=begin, date_to=end):
+        if not row['pinned']:
+            queued[row['scheduled_for'][:10]] = queued.get(row['scheduled_for'][:10], 0) + 1
+    in_month = [i for i in ideas if i['when'][:7] == month]
+    counts = {state: sum(1 for i in in_month if i['state'] == state) for state in _PLAN_STATE_WORDS}
+    strategy = database.get_strategy(brand['id'])
+    themes = {}
+    for idea in in_month:
+        themes[idea['pillar']] = themes.get(idea['pillar'], 0) + len(idea['platforms'])
+    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return render_template(
+        'plan.html', brand=brand, brands=brands, strategy=strategy, month=month, month_name=first.strftime('%B %Y'),
+        previous=(first - timedelta(days=1)).strftime('%Y-%m'), following=last.strftime('%Y-%m'), view=view, week=wanted,
+        week_count=len(weeks), weeks=shown, by_day=by_day, queued=queued, today=today, first=first, counts=counts,
+        planned=len(in_month), themes=themes, state_words=_PLAN_STATE_WORDS, waiting=len(_plan_waiting(brand['id'])),
+        writing=month_plan.is_writing(), over=not month_plan.month_days(month, today),
+        can_post=bool(month_plan.brand_accounts(brand['id'])))
+
+
+@app.route('/plan/status')
+def plan_status():
+    """Whether drafts are being written right now, and how many wait. The page asks while it is so."""
+    brand, _brands = _plan_brand()
+    return jsonify({"writing": month_plan.is_writing(), "waiting": len(_plan_waiting(brand['id'])) if brand else 0})
+
+
+@app.route('/plan/strategy')
+def plan_strategy():
+    """What a brand posts about, and how much."""
+    brand, brands = _plan_brand()
+    if not brand:
+        return redirect(url_for('plan_page'))
+    accounts = month_plan.brand_accounts(brand['id'])
+    saved = database.get_strategy(brand['id'])
+    usual = month_plan.usual_mix(accounts)
+    mix = {platform: (saved['mix'].get(platform, {}) if saved else usual[platform]) for platform in accounts}
+    return render_template(
+        'plan_strategy.html', brand=brand, brands=brands, saved=saved, mix=mix, formats=month_plan.FORMATS,
+        platform_formats=month_plan.PLATFORM_FORMATS, tones=list(TONE_GUIDES),
+        platforms=[(p, platform_name(p), account_label(a)) for p, a in accounts.items()],
+        limits=get_all_daily_limits(), max_pillars=month_plan.MAX_PILLARS, default_cost=month_plan.DEFAULT_MAX_COST)
+
+
+@app.route('/plan/strategy/<int:brand_id>/draft', methods=['POST'])
+def plan_strategy_draft(brand_id):
+    """Suggest themes and keywords. Saves nothing."""
+    brand, problem = _plan_request(brand_id)
+    if problem:
+        return problem
+    try:
+        return jsonify({"success": True, **month_plan.draft_strategy(brand)})
+    except month_plan.PlanError as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route('/plan/strategy/<int:brand_id>/save', methods=['POST'])
+def plan_strategy_save(brand_id):
+    """Save the reviewed strategy. What is already planned stays as it is."""
+    brand, problem = _plan_request(brand_id)
+    if problem:
+        return problem
+    names, abouts, shares = (request.form.getlist(key) for key in ('pillar_name', 'pillar_about', 'pillar_share'))
+    pillars = [{"name": n, "about": a, "share": s} for n, a, s in zip(names, abouts, shares)]
+    accounts = month_plan.brand_accounts(brand_id)
+    mix = {p: {f: request.form.get(f'mix_{p}_{f}') for f in month_plan.PLATFORM_FORMATS[p]} for p in accounts}
+    tone = request.form.get('tone')
+    cost = request.form.get('max_cost_usd', month_plan.DEFAULT_MAX_COST, type=float)
+    if cost is None or not 0 <= cost <= 50:  # nan fails this too
+        return jsonify({"error": "Type an amount from 0 to 50 dollars a day.", "field": "max-cost"}), 400
+    try:
+        pillars, keywords, mix, note = month_plan.clean_strategy(pillars, request.form.get('keywords'), mix, accounts)
+    except month_plan.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    database.save_strategy(brand_id, pillars, keywords, mix, tone if tone in TONE_GUIDES else 'professional', cost)
+    return jsonify({"success": True, "note": note, "redirect": url_for('plan_page', brand=brand_id, saved=1)})
+
+
+@app.route('/plan/month', methods=['POST'])
+def plan_fill_month():
+    """Fill a month from the strategy, then start writing its first week."""
+    brand, problem = _plan_request(request.form.get('brand', type=int) or 0)
+    if problem:
+        return problem
+    try:
+        made = month_plan.plan_month(brand, _plan_month_arg())
+    except month_plan.PlanError as exc:
+        return jsonify({"error": str(exc)}), 409
+    _write_plan_in_background()
+    short = [f"{count} {platform_name(p)}" for p, count in made['short'].items()]
+    left = (f" {' and '.join(short)} did not fit: there is no free posting time left. Add times or raise the daily "
+            "limit on the Schedule page.") if short else ''
+    if not made['ideas']:
+        return jsonify({"success": True, "ideas": 0, "message": left.strip() or
+                        "Nothing to add: what is planned and queued already covers your strategy."})
+    return jsonify({"success": True, "ideas": made['ideas'], "message":
+                    f"Planned {made['ideas']} idea{'s' if made['ideas'] != 1 else ''}, {made['posts']} posts in all.{left}"})
+
+
+@app.route('/plan/write', methods=['POST'])
+def plan_write_month():
+    """Write the rest of a month now, so it can be approved in one sitting."""
+    brand, problem = _plan_request(request.form.get('brand', type=int) or 0)
+    if problem:
+        return problem
+    if month_plan.is_writing():
+        return jsonify({"error": "Drafts are already being written. Give it a minute."}), 409
+    if month_plan.spent_today() >= (database.get_strategy(brand['id']) or {}).get('max_cost_usd', 0):
+        return jsonify({"error": "Today's limit for writing is used up. Raise it under More choices in the "
+                                 "strategy, or wait until tomorrow."}), 409
+    _write_plan_in_background(brand_id=brand['id'], until=f"{_plan_month_arg()}-31")
+    return jsonify({"success": True})
+
+
+@app.route('/plan/clear', methods=['POST'])
+def plan_clear():
+    """Drop a month's ideas and drafts. Approved posts stay in the queue."""
+    brand, problem = _plan_request(request.form.get('brand', type=int) or 0)
+    if problem:
+        return problem
+    month = _plan_month_arg()
+    gone = database.clear_planned_posts(brand['id'], f"{month}-01", f"{month}-31")
+    return jsonify({"success": True, "cleared": gone})
+
+
+@app.route('/plan/approve')
+def plan_approve_page():
+    """The waiting drafts, one at a time. With ``idea`` it opens on that one, written or not."""
+    brand, brands = _plan_brand()
+    if not brand:
+        return redirect(url_for('plan_page'))
+    ideas = _plan_waiting(brand['id'])
+    wanted = request.args.get('idea', type=int)
+    if wanted:
+        chosen = [i for i in month_plan.ideas(database.list_planned_posts(brand['id'], idea_id=wanted))
+                  if i['state'] in ('idea', 'draft')]
+        ideas = chosen + [i for i in ideas if i['id'] != wanted]
+    return render_template('plan_approve.html', brand=brand, brands=brands, month=_plan_month_arg(),
+                           ideas=[_plan_idea_view(i) for i in ideas])
+
+
+def _plan_act(idea_id, act):
+    """Run one action on an idea and answer with how it stands now."""
+    _none, problem = _plan_request()
+    if problem:
+        return problem
+    try:
+        result = act()
+    except month_plan.PlanError as exc:
+        return jsonify({"error": str(exc)}), 409
+    now = month_plan.ideas(database.list_planned_posts(idea_id=idea_id))
+    return jsonify({"success": True, **(result or {}), "idea": _plan_idea_view(now[0]) if now else None})
+
+
+@app.route('/plan/ideas/<int:idea_id>/approve', methods=['POST'])
+def plan_approve(idea_id):
+    """Queue every version of a draft at its planned time."""
+    def act():
+        queued = month_plan.approve(idea_id)['queued']
+        moved = next((q for q in queued if q['moved']), None)
+        first = min(queued, key=lambda q: q['when']) if queued else None
+        return {"message": f"Its time was gone, so it goes out {_plan_when(moved['when'])}." if moved
+                else f"Goes out {_plan_when(first['when'])}." if first else "Already approved."}
+    return _plan_act(idea_id, act)
+
+
+@app.route('/plan/ideas/<int:idea_id>/skip', methods=['POST'])
+def plan_skip(idea_id):
+    """Drop an idea or a draft."""
+    return _plan_act(idea_id, lambda: month_plan.skip(idea_id))
+
+
+@app.route('/plan/ideas/<int:idea_id>/undo', methods=['POST'])
+def plan_undo(idea_id):
+    """Take back an Approve or a Skip."""
+    return _plan_act(idea_id, lambda: month_plan.undo(idea_id))
+
+
+@app.route('/plan/ideas/<int:idea_id>/edit', methods=['POST'])
+def plan_edit(idea_id):
+    """Change a draft's words or photo, or what an unwritten idea is about."""
+    texts = {p: request.form[f'text_{p}'] for p in COMPOSE_PLATFORMS if f'text_{p}' in request.form}
+    photo = request.form.get('photo')
+    return _plan_act(idea_id, lambda: month_plan.edit(
+        idea_id, texts, topic=request.form.get('topic'), photo=photo.strip() if photo is not None else None))
+
+
+@app.route('/plan/ideas/<int:idea_id>/photo', methods=['POST'])
+def plan_photo(idea_id):
+    """Swap a draft's photo for another stock photo."""
+    return _plan_act(idea_id, lambda: {"photo": month_plan.another_photo(idea_id)})
+
+
+@app.route('/plan/ideas/<int:idea_id>/write', methods=['POST'])
+def plan_write(idea_id):
+    """Write one idea now, whenever it is planned for."""
+    def act():
+        if not month_plan.write_idea(idea_id):
+            raise month_plan.PlanError("The AI could not write this one. Try again, or change what it is about.")
+    return _plan_act(idea_id, act)
+
+
 # ── Results: what worked, and when to post more of it ───────────────────────
 #
 # post_results.py reads the numbers and works out what they say; these routes
@@ -5395,8 +5708,10 @@ def _scheduled_entry_view(row):
             entry['scheduled_for_display'] = entry['scheduled_for']
     content = entry.get('social_content') or entry.get('standalone_content') or ''
     entry['content_preview'] = content[:100] + ('...' if len(content) > 100 else '')
-    # Only pending entries can be dragged to a new place in the queue.
-    entry['is_draggable'] = entry.get('status') == 'pending'
+    # Only pending entries can be dragged to a new place in the queue, and a
+    # planned post keeps the time it was planned for.
+    entry['pinned'] = bool(entry.get('pinned'))
+    entry['is_draggable'] = entry.get('status') == 'pending' and not entry['pinned']
     # Collaborators and Reel tags live on the saved post and are read from it when
     # the entry publishes; the queue shows what will go out. Reel tags only count
     # when the post goes out as a Reel.
@@ -5463,6 +5778,8 @@ def _scheduled_queue_groups(rows):
         group['ids'] = [entry['id'] for entry in entries]
         group['members'] = slim
         group['platforms'] = platforms
+        group['pinned'] = any(entry['pinned'] for entry in entries)
+        group['is_draggable'] = group['is_draggable'] and not group['pinned']
         # The row stands for every platform it goes to, so it shows the people
         # on any of its Instagram entries (the group copies the first entry's
         # fields, which may be another platform's).
@@ -5885,6 +6202,9 @@ def schedule_move_position():
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid post IDs"}), 400
     
+    planned = {row['id'] for row in list_scheduled_posts(status='pending') if row['pinned']}
+    if planned.issuperset(post_ids):
+        return jsonify({"error": "Planned posts keep their time. Use Edit to give one another."}), 400
     success = move_posts_to_position(post_ids, position)
     
     if success:
@@ -6782,7 +7102,7 @@ _POST_FILTER_KEYS = ('used', 'queued', 'image', 'source', 'brief')
 def _post_source_kind(source_type):
     """The Source filter's bucket for a row: the content agent, Claude or Codex
     through the MCP connector (``insights_mcp.py``), or written in the app."""
-    if source_type == 'agent':
+    if source_type in ('agent', 'plan'):
         return 'agent'
     if source_type == 'mcp':
         return 'assistant'
@@ -12119,6 +12439,19 @@ def thumbnails_saved_delete(thumb_id: int):
 # ============================================================================
 
 
+def _requeue_after_trouble(post, platform) -> int:
+    """Give a post that was missed or failed its next chance; how many posts moved.
+
+    An ordinary post re-times its platform's whole queue, as it always has. A
+    planned one moves alone: the month was approved with every other post where
+    it is.
+    """
+    if not post['pinned']:
+        return redistribute_scheduled_posts(platform)
+    slot = get_next_available_slot(platform)
+    return int(bool(slot and update_scheduled_post_time(post['id'], slot)))
+
+
 def scheduled_post_worker() -> None:
     """Background thread that processes scheduled posts.
 
@@ -12179,7 +12512,7 @@ def scheduled_post_worker() -> None:
                             )
                             continue
                         increment_retry_count(post['id'])
-                        redistributed = redistribute_scheduled_posts(platform)
+                        redistributed = _requeue_after_trouble(post, platform)
                         redistributed_platforms.add(platform)
                         app.logger.info(
                             "Post %d missed window by %.0f min, rescheduled (retry %d/%d, %d posts redistributed)",
@@ -12223,7 +12556,7 @@ def scheduled_post_worker() -> None:
                     retry_count = post['retry_count'] if 'retry_count' in post.keys() and post['retry_count'] else 0
                     if retry_count < MAX_RETRIES:
                         increment_retry_count(post['id'])
-                        redistribute_scheduled_posts(platform)
+                        _requeue_after_trouble(post, platform)
                         redistributed_platforms.add(platform)
                         app.logger.warning(
                             "Scheduled post %d to %s failed (%s), rescheduled to next slot (retry %d/%d)",
@@ -12500,6 +12833,9 @@ def content_agent_worker() -> None:
                             bid, next_run_at=_compute_next_run_at(brief),
                             last_run_at=now_iso, last_run_status=status,
                         )
+                # The month plan's drafts are written here too, a week ahead of
+                # their time. Writing is all it does: approving is the owner's.
+                month_plan.write_due()
             except Exception:
                 app.logger.exception("content_agent_worker loop error")
 

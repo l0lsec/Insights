@@ -29,8 +29,9 @@ WRITERS = (
     "generate_posts_from_prompt", "generate_posts_from_url",
     "generate_posts_from_text", "generate_posts_from_images",
 )
-# The modules that call them.
-CALLERS = ("insights_web.py", "content_agent.py")
+# The modules that may call them: every one in the app but insights.py itself, so
+# a writer called from a new file is seen too.
+CALLERS = tuple(sorted(name for name in os.listdir(REPO) if name.endswith(".py") and name != "insights.py"))
 
 # Every text field of a brand holds a word found nowhere else, so finding one in
 # a prompt proves that brand reached it, and which field did.
@@ -212,6 +213,7 @@ def drive_writers(rig, brand="", article_brand=None):
     ``article_brand`` overrides it for the article form.
     """
     import content_agent
+    import month_plan
     import research_engine
     import trafilatura
 
@@ -281,6 +283,15 @@ def drive_writers(rig, brand="", article_brand=None):
     for brief in (researched, prompted):
         result = content_agent.run_brief(brief)
         check(result["status"] == "success", f"brief run ended {result}")
+
+    # The month plan always writes for a brand, so it has nothing to say without one.
+    month_plan._find_photo = lambda *_a: None
+    chosen = db.get_brand(int(brand)) if brand not in ("", "0") else db.get_default_brand() if brand == "" else None
+    if chosen:
+        db.save_strategy(chosen["id"], [{"name": "Theme", "about": "", "share": 100}], "", {"linkedin": {"text": 1}}, "casual", 1)
+        idea = db.add_planned_ideas([{"brand_id": chosen["id"], "pillar": "Theme", "topic": "A topic", "posts": [
+            {"platform": "linkedin", "account_id": None, "planned_for": "2099-01-01T09:00:00", "format": "text"}]}])[0]
+        check(month_plan.write_idea(idea), "the month plan did not write its idea")
     return reached
 
 

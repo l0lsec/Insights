@@ -1,0 +1,331 @@
+{% extends "base.html" %}
+{% block title %}Approve | Insights{% endblock %}
+{% block header %}Approve posts{% endblock %}
+{% block subtitle %}<p class="page-subtitle">{{ brand.name }}. Approved posts go out at the time shown. Skipped ones do not go out.</p>{% endblock %}
+{% block page_actions %}<a class="btn btn-outline-secondary" href="{{ url_for('plan_page', brand=brand.id, month=month) }}">Back to the plan</a>{% endblock %}
+
+{# One idea at a time, drawn by the script from the list below. Approve, Edit and
+   Skip each work by button, key and (Approve and Skip) swipe. The next one shows
+   at once; the request follows, and a refusal brings its post back. #}
+
+{% block content %}
+<style>
+    .approve { max-width: 60rem; }
+    .approve-progress { height: 6px; background: var(--line); border-radius: 999px; overflow: hidden; margin: .35rem 0 1rem; }
+    .approve-progress div { height: 100%; background: var(--brand-500); transition: width .2s ease; }
+    .approve-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; touch-action: pan-y; }
+    .approve-versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 26rem)); align-items: start; gap: 1rem; margin: 1rem 0; }
+    .version { border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; min-width: 0; }
+    .version-head { display: flex; gap: .6rem; align-items: center; margin-bottom: .6rem; }
+    .version-head img, .version-face { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: var(--brand-100); color: var(--brand-700); display: grid; place-items: center; font-weight: 600; flex: 0 0 auto; }
+    .version-who { min-width: 0; line-height: 1.25; overflow-wrap: anywhere; }
+    .version-who small { display: block; color: var(--muted); }
+    .version-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .version-photo { display: block; max-width: 100%; max-height: 15rem; border-radius: var(--radius); margin-top: .75rem; }
+    .version-count { font-size: .8rem; color: var(--muted); margin-top: .5rem; }
+    .version-count.is-over { color: var(--danger); font-weight: 600; }
+    .approve-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+    .approve-actions kbd { background: transparent; border: 1px solid currentColor; color: inherit; opacity: .75; margin-left: .35rem; }
+    .approve-stops { color: var(--danger); margin: 0 0 1rem; }
+    @media (max-width: 575px) { .approve-actions .btn { flex: 1 1 auto; } .approve-actions kbd { display: none; } .approve-card { padding: 1rem; } }
+</style>
+<div class="approve">
+    <div class="text-muted" id="approve-count" role="status"></div>
+    <div class="approve-progress" aria-hidden="true"><div id="approve-bar" style="width: 0"></div></div>
+    <div id="approve-stage" tabindex="-1"></div>
+    <p class="small text-muted mt-3 d-none d-md-block">Keys: <kbd>A</kbd> approve, <kbd>S</kbd> skip, <kbd>E</kbd> edit, <kbd>U</kbd> undo. The left and right arrows skip and approve too.</p>
+</div>
+
+<script>
+const IDEAS = {{ ideas|tojson }};
+const PLAN_URL = {{ url_for('plan_page', brand=brand.id, month=month)|tojson }};
+
+// What has been decided and what is left. Kept apart from the page, so the rules
+// can be read (and tested) on their own.
+function makeRun(ideas) {
+    return { left: ideas.slice(), done: [], total: ideas.length };
+}
+function decide(run, action) {
+    const idea = run.left.shift();
+    const entry = { idea, action, sent: null };
+    run.done.push(entry);
+    return entry;
+}
+function takeBack(run, entry) {
+    const at = run.done.indexOf(entry);
+    if (at === -1) return false;
+    run.done.splice(at, 1);
+    run.left.unshift(entry.idea);
+    return true;
+}
+function tally(run) {
+    const count = action => run.done.filter(entry => entry.action === action).length;
+    return { approved: count('approve'), skipped: count('skip'), decided: run.done.length, total: run.total };
+}
+function keyAction(event, editing) {
+    if (event.isComposing) return null;
+    if (editing) {
+        if (event.key === 'Escape') return 'cancel';
+        return event.key === 'Enter' && (event.metaKey || event.ctrlKey) ? 'save' : null;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return null;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName || '')) return null;
+    return { a: 'approve', ArrowRight: 'approve', s: 'skip', ArrowLeft: 'skip', e: 'edit', u: 'undo' }[
+        event.key.length === 1 ? event.key.toLowerCase() : event.key] || null;
+}
+
+const run = makeRun(IDEAS);
+const stage = document.getElementById('approve-stage');
+let editing = false;
+
+function make(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = text;
+    return el;
+}
+function button(label, key, className, act) {
+    const el = make('button', `btn btn-lg ${className}`, label);
+    el.type = 'button';
+    if (key) el.append(make('kbd', '', key));
+    el.addEventListener('click', act);
+    return el;
+}
+
+async function send(idea, action, fields, keepalive) {
+    const body = new FormData();
+    Object.entries(fields || {}).forEach(([key, value]) => body.append(key, value));
+    const res = await fetch(`/plan/ideas/${idea.id}/${action}`, { method: 'POST', body, keepalive: !!keepalive, headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data.error) return data;
+    const error = new Error(data.error || `Request failed (${res.status})`);
+    if (data.error) error.userMessage = data.error;
+    throw error;
+}
+
+// One notice at a time: only the last decision matters, and U undoes the ones before it.
+let note = null;
+function say(message, opts) {
+    if (note) note.dismiss();
+    note = Insights.toast(message, opts);
+}
+
+function act(action) {
+    const idea = run.left[0];
+    if (!idea) return;
+    if (action === 'approve' && (idea.state !== 'draft' || idea.problems.length)) {
+        Insights.toast(idea.problems[0] || 'Write it first, then approve it.', 'warning');
+        return;
+    }
+    const entry = decide(run, action);
+    draw();
+    entry.sent = send(idea, action, null, true).then(data => {
+        say(action === 'approve' ? `Approved. ${data.message}` : 'Skipped.', { type: 'success', undo: () => undo(entry) });
+    }).catch(error => {
+        // It did not happen, so the post comes back.
+        entry.failed = true;
+        if (takeBack(run, entry)) draw();
+        Insights.toast(Insights.explain(error, action === 'approve' ? 'Not approved.' : 'Not skipped.'), 'error');
+    });
+}
+
+async function undo(entry) {
+    entry = entry || run.done[run.done.length - 1];
+    if (!entry || !run.done.includes(entry) || entry.undoing) return;
+    entry.undoing = true;
+    await entry.sent;  // the server has to know about it before it can take it back
+    if (entry.failed) return;
+    try {
+        const data = await send(entry.idea, 'undo');
+        entry.idea = data.idea || entry.idea;
+        takeBack(run, entry);
+        editing = false;
+        draw();
+        say('Brought back.', 'info');
+    } catch (error) {
+        Insights.toast(Insights.explain(error, 'Could not undo.'), 'error');
+    } finally { entry.undoing = false; }
+}
+
+// A request that keeps the same idea on screen: saving an edit, another photo, writing it.
+function change(control, action, fields, label, context) {
+    const idea = run.left[0];
+    Insights.busy(control, send(idea, action, fields), { label }).then(data => {
+        run.left[run.left.indexOf(idea)] = data.idea;
+        editing = false;
+        draw();
+    }).catch(error => Insights.toast(Insights.explain(error, context), 'error'));
+}
+
+function drawVersion(post) {
+    const box = make('div', 'version');
+    const head = make('div', 'version-head');
+    if (post.avatar) {
+        const img = make('img');
+        Object.assign(img, { src: post.avatar, alt: '', referrerPolicy: 'no-referrer' });
+        img.addEventListener('error', () => img.replaceWith(make('span', 'version-face', post.account.slice(0, 1).toUpperCase())));
+        head.append(img);
+    } else head.append(make('span', 'version-face', post.account.slice(0, 1).toUpperCase()));
+    const who = make('div', 'version-who', post.account);
+    who.append(make('small', '', `${post.name}, ${post.when}`));
+    head.append(who);
+    box.append(head);
+    if (editing) {
+        const area = make('textarea', 'form-control');
+        Object.assign(area, { value: post.text, rows: 8, name: `text_${post.platform}` });
+        area.setAttribute('aria-label', `${post.name} version`);
+        const count = make('div', 'version-count');
+        const tell = () => {
+            const length = area.value.trim().length;
+            count.textContent = `${length} of ${post.limit} characters`;
+            count.classList.toggle('is-over', length > post.limit);
+        };
+        area.addEventListener('input', tell);
+        tell();
+        box.append(area, count);
+    } else {
+        box.append(make('div', 'version-text', post.text));
+        if (post.text.length > post.limit) box.append(make('div', 'version-count is-over', `${post.text.length} of ${post.limit} characters`));
+    }
+    if (post.photo && post.image) {
+        const photo = make('img', 'version-photo');
+        Object.assign(photo, { src: post.image, alt: 'The photo that goes with it', referrerPolicy: 'no-referrer' });
+        box.append(photo);
+    } else if (post.photo && post.platform !== 'instagram') box.append(make('div', 'version-count', 'No photo was found, so it goes out as words.'));
+    return box;
+}
+
+function drawActions(idea, card) {
+    const row = make('div', 'approve-actions');
+    const wantsPhoto = idea.posts.some(p => p.photo);
+    if (editing) {
+        const save = button('Save changes', null, 'btn-primary', () => {
+            const fields = {};
+            card.querySelectorAll('[name]').forEach(input => { fields[input.name] = input.value; });
+            change(save, 'edit', fields, 'Saving…', 'Not saved.');
+        });
+        save.dataset.act = 'save';
+        row.append(save, button('Cancel', 'Esc', 'btn-outline-secondary', () => { editing = false; draw(); }));
+    } else if (idea.state === 'idea') {
+        const write = button('Write it now', null, 'btn-primary', () => change(write, 'write', null, 'Writing…', 'Not written.'));
+        row.append(write, button('Change what it is about', 'E', 'btn-outline-primary', startEdit),
+                   button('Skip', 'S', 'btn-outline-secondary', () => act('skip')));
+    } else {
+        const approve = button('Approve', 'A', 'btn-primary', () => act('approve'));
+        approve.disabled = idea.problems.length > 0;
+        if (approve.disabled) approve.setAttribute('aria-describedby', 'approve-stops');
+        row.append(approve, button('Edit', 'E', 'btn-outline-primary', startEdit), button('Skip', 'S', 'btn-outline-secondary', () => act('skip')));
+        if (wantsPhoto) {
+            const other = button('Another photo', null, 'btn-outline-secondary', () => change(other, 'photo', null, 'Looking…', 'No other photo.'));
+            row.append(other);
+        }
+    }
+    return row;
+}
+
+function startEdit() {
+    editing = true;
+    draw();
+    const first = stage.querySelector('textarea, input');
+    if (first) first.focus();
+}
+
+function drawIdea(idea) {
+    const card = make('div', 'approve-card');
+    const heading = make('h2', 'h5 mb-1', idea.topic);
+    card.append(heading, make('div', 'text-muted', `${idea.when} · ${idea.pillar}`));
+    if (idea.late) card.append(make('div', 'text-warning-emphasis small mt-1', 'Its time has passed. Approve it and it takes the next free one.'));
+    if (editing && idea.state === 'idea') {
+        const topic = make('input', 'form-control my-3');
+        Object.assign(topic, { name: 'topic', value: idea.topic, maxLength: 200 });
+        topic.setAttribute('aria-label', 'What it is about');
+        card.append(topic);
+    } else if (idea.state === 'idea') {
+        card.append(make('p', 'my-3', idea.error || 'Not written yet. Insights writes it a week before its time.'));
+    } else {
+        const versions = make('div', 'approve-versions');
+        versions.append(...idea.posts.map(drawVersion));
+        card.append(versions);
+        if (editing && idea.posts.some(p => p.photo)) {
+            const label = make('label', 'form-label', 'Photo address');
+            label.htmlFor = 'edit-photo';
+            const photo = make('input', 'form-control mb-3');
+            Object.assign(photo, { id: 'edit-photo', name: 'photo', value: (idea.posts.find(p => p.photo) || {}).image || '', placeholder: 'https://' });
+            card.append(label, photo);
+        }
+    }
+    if (!editing && idea.problems.length) {
+        const stops = make('p', 'approve-stops', `${idea.problems.join(' ')} Press Edit to fix it.`);
+        stops.id = 'approve-stops';
+        card.append(stops);
+    }
+    card.append(drawActions(idea, card));
+    if (!editing) makeSwipe(card);
+    return card;
+}
+
+// Right approves, left skips. A short drag, a scroll or a drag on a button does nothing.
+function swipeAction(dx, dy) {
+    if (Math.abs(dx) < 90 || Math.abs(dx) < Math.abs(dy) * 1.5) return null;
+    return dx > 0 ? 'approve' : 'skip';
+}
+function makeSwipe(card) {
+    let from = null;
+    card.addEventListener('pointerdown', (event) => {
+        if (event.pointerType === 'mouse' || event.target.closest('button, a')) return;
+        from = { x: event.clientX, y: event.clientY };
+    });
+    card.addEventListener('pointermove', (event) => {
+        if (from) card.style.transform = `translateX(${event.clientX - from.x}px)`;
+    });
+    card.addEventListener('pointerup', (event) => {
+        if (!from) return;
+        const action = swipeAction(event.clientX - from.x, event.clientY - from.y);
+        from = null;
+        card.style.transform = '';
+        if (action) act(action);
+    });
+    card.addEventListener('pointercancel', () => { from = null; card.style.transform = ''; });
+}
+
+function drawEnd() {
+    const { approved, skipped } = tally(run);
+    const card = make('div', 'approve-card');
+    if (!run.total) {
+        card.append(make('h2', 'h5', 'Nothing is waiting for you'),
+                    make('p', '', 'Drafts are written a week before their time. Come back when the next ones are ready.'));
+    } else {
+        const words = [`${approved} approved`];
+        if (skipped) words.push(`${skipped} skipped`);
+        card.append(make('h2', 'h5', `All done: ${words.join(', ')}.`),
+                    make('p', '', approved ? 'Each goes out at its time. You can still change them on the Schedule page.' : 'Nothing from this round goes out.'));
+    }
+    const row = make('div', 'approve-actions');
+    const open = make('a', 'btn btn-lg btn-primary', 'Open the plan');
+    open.href = PLAN_URL;
+    row.append(open);
+    if (run.done.length) row.append(button('Undo the last one', 'U', 'btn-outline-secondary', () => undo()));
+    card.append(row);
+    return card;
+}
+
+function draw() {
+    const { decided, total } = tally(run);
+    document.getElementById('approve-count').textContent = total ? `${Math.min(decided + 1, total)} of ${total}` : '';
+    document.getElementById('approve-bar').style.width = total ? `${Math.round(decided / total * 100)}%` : '0';
+    stage.replaceChildren(run.left.length ? drawIdea(run.left[0]) : drawEnd());
+}
+
+document.addEventListener('keydown', (event) => {
+    const action = keyAction(event, editing);
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'undo') undo();
+    else if (action === 'edit') { if (run.left.length) startEdit(); }
+    else if (action === 'cancel') { editing = false; draw(); }
+    else if (action === 'save') stage.querySelector('[data-act=save]').click();
+    else act(action);
+});
+draw();
+</script>
+{% endblock %}

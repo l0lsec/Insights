@@ -164,7 +164,7 @@
             background: rgba(255, 255, 255, .06);
             border: 1px solid rgba(167, 139, 250, .22);
             color: #A79FBD; border-radius: 8px;
-            padding: .38rem .7rem; font-size: .86rem; line-height: 1.2;
+            padding: .38rem .7rem; font-size: .86rem; line-height: 1.2; white-space: nowrap;
             transition: border-color .15s ease, color .15s ease;
         }
         .nav-jump:hover { border-color: rgba(167, 139, 250, .5); color: #fff; }
@@ -182,6 +182,14 @@
             background: linear-gradient(135deg, #8B5CF6, #6D28D9);
             color: #fff; font-weight: 700; font-size: .8rem;
             display: inline-flex; align-items: center; justify-content: center;
+        }
+        /* The whole menu on one line from 992px up: tighter first, then only the shortcut. */
+        @media (min-width: 992px) and (max-width: 1399.98px) {
+            .app-nav .nav-link { padding-left: .55rem; padding-right: .55rem; font-size: .9rem; }
+        }
+        @media (min-width: 992px) and (max-width: 1199.98px) {
+            .app-nav .nav-link { padding-left: .4rem; padding-right: .4rem; }
+            .nav-jump span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
         }
         @media (max-width: 991.98px) {
             .app-nav .navbar-collapse { padding: .6rem 0 .4rem; }
@@ -389,6 +397,7 @@
        which would otherwise match everything. #}
     {% set p = request.path %}
     {% set NAV = [
+        {'label': 'Plan', 'href': url_for('plan_page'), 'prefixes': ['/plan']},
         {'label': 'Compose', 'href': url_for('compose_page'), 'prefixes': ['/compose', '/posts']},
         {'label': 'Create', 'items': [
             {'label': 'Content Agent', 'desc': 'Briefs that research and draft for you', 'href': url_for('briefs_page'), 'prefixes': ['/briefs']},

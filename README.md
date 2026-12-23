@@ -56,6 +56,7 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 - **Long Lists** - The saved-posts list shows 20 cards and loads the next 20 as you scroll down (switch it off with *Load as I scroll*), and *Load all* loads every post matching the current filters in batches of 100, with progress and a way to stop
 - **Multi-Platform Generation** - Create multiple posts per platform in a single batch (1-21 posts)
 - **Brands** - Describe each business you post for once (or let Insights read its website), and every draft starts from who it is, who it talks to and how it sounds. See [Brands](#brands)
+- **Plan** - Fill a month from a strategy for each brand, then approve it post by post, with the keyboard if you like. Nothing goes out unapproved. See [Plan](#plan)
 - **Results** - See which posts did best, what they share, and which hours really do better, from your own numbers. See [Results](#results)
 - **Tone Selection** - Choose from professional, casual, witty, educational, or promotional tones
 - **Image Management** - Upload images, search stock photos (Unsplash, Pexels, Pixabay), and attach to posts
@@ -178,6 +179,7 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `database.py` | SQLite database operations for feeds, episodes, articles, posts, schedules, sources, library, and more |
 | `content_agent.py` | Content brief orchestrator - researches sources and prepares draft posts and articles for review |
 | `brand_profile.py` | Brands - what each writer is told about who is speaking, which brand a post is written as, and learning one from a website and published posts |
+| `month_plan.py` | The month plan - strategies, filling a month with times and topics, writing its drafts, and approving them |
 | `post_results.py` | Results - reads how published posts did, ranks them, and works out which hours and kinds of post do better |
 | `content_library.py` | Content Library engine - archive scanning, event grouping, taxonomy learning, classification, and copy planning |
 | `media_probe.py` | Filesystem and media inspection - cloud-placeholder detection, hydration budgeting, HEIC/video thumbnails and metadata |
@@ -680,6 +682,41 @@ refuses private addresses, including through a redirect. Drafting a profile make
 one AI call, metered as `brand_profile` under Usage & cost.
 
 Verify with `python scripts/check_brand.py <section>` (see the file for the
+sections).
+
+### Plan
+
+**Plan** turns a strategy into a month of posts. Nothing goes out until you
+approve it.
+
+1. **Strategy**, one per [brand](#brands): three to five themes with a share of
+   the posts each, words your readers search for, and how many posts a week on
+   each platform, as words only or with a photo. **Suggest themes for me** drafts
+   it from your brand, your recent posts and the ones that did best. Shares that
+   do not add up to 100 are scaled when you save.
+2. **Plan the month.** Insights picks free posting times, best hours first when
+   [Results](#results) has found any, spreads the posts over the days and shares
+   them out by theme. It works around what is already queued (your own queued
+   posts count towards the numbers), never passes a daily limit, and leaves out
+   topics covered in the last 90 days. Posts that do not fit are reported.
+   Planning a month again only fills its gaps.
+3. **Approve.** Drafts are written a week before their time, or all at once with
+   **Write them all now** when you want to approve the month in one sitting. Each one is shown as
+   it will look on every platform it goes to, with **Approve**, **Edit** and
+   **Skip**. By keyboard: `A`, `E`, `S`, and `U` for Undo. On a phone, swipe right
+   to approve and left to skip. A draft that is too long, or an Instagram post
+   without a photo, says what to fix before it can be approved.
+
+An approved post keeps its time. When another post is missed or fails, or you
+change posting times or limits, the rest of the queue moves around it. If the
+planned post itself fails, it moves alone to the next free time.
+
+Until it is approved, a draft exists only here: it is not on Compose and nothing
+can queue it. **Clear what is not approved** empties a month and leaves approved
+posts alone. Writing stops for the day at the amount set under **More choices**
+in the strategy, which counts everything the AI writes in the background.
+
+Verify with `python scripts/check_month_plan.py <section>` (see the file for the
 sections).
 
 ### Results

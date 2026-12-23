@@ -669,9 +669,9 @@ th[onclick]:hover {
                     {% endif %}
                     {% for group in queue_groups %}
                     {% set multi = group.members|length > 1 %}
-                    <tr data-post-id="{{ group.id }}" data-post-ids="{{ group.ids|join(',') }}" data-scheduled-for="{{ group.scheduled_for }}" class="queue-group{% if group.status != 'pending' %} not-draggable{% endif %}">
-                        <td class="drag-handle {% if group.status == 'pending' %}drag-enabled{% else %}drag-disabled{% endif %}">
-                            {% if group.status == 'pending' %}⋮⋮{% else %}&nbsp;{% endif %}
+                    <tr data-post-id="{{ group.id }}" data-post-ids="{{ group.ids|join(',') }}" data-scheduled-for="{{ group.scheduled_for }}" class="queue-group{% if not group.is_draggable %} not-draggable{% endif %}">
+                        <td class="drag-handle {% if group.is_draggable %}drag-enabled{% else %}drag-disabled{% endif %}">
+                            {% if group.is_draggable %}⋮⋮{% else %}&nbsp;{% endif %}
                         </td>
                         <td>
                             <input type="checkbox" class="form-check-input post-checkbox"
@@ -682,6 +682,9 @@ th[onclick]:hover {
                             <span title="{{ group.scheduled_for }}">
                                 {{ group.scheduled_for_display or group.scheduled_for }}
                             </span>
+                            {% if group.pinned and group.status == 'pending' %}
+                            <br><small class="text-muted planned-time" title="From your plan. It keeps this time when the rest of the queue moves.">📌 Planned time</small>
+                            {% endif %}
                             {% if group.posted_at %}
                             <br><small class="text-muted">Posted: {{ group.posted_at }}</small>
                             {% endif %}
@@ -1399,7 +1402,7 @@ function rebuildQueueTable(groups) {
         const contentPreview = group.content_preview
             ? escapeHtml(group.content_preview)
             : (group.article_topic ? `<strong>${escapeHtml(group.article_topic)}</strong>` : '<span class="text-muted">No content preview</span>');
-        const isDraggable = group.status === 'pending';
+        const isDraggable = group.is_draggable;
         const rowClass = 'queue-group' + (isDraggable ? '' : ' not-draggable');
         
         const row = `
@@ -1416,6 +1419,7 @@ function rebuildQueueTable(groups) {
                     <span title="${escapeHtml(group.scheduled_for)}">
                         ${escapeHtml(group.scheduled_for_display || group.scheduled_for)}
                     </span>
+                    ${group.pinned && group.status === 'pending' ? '<br><small class="text-muted planned-time" title="From your plan. It keeps this time when the rest of the queue moves.">📌 Planned time</small>' : ''}
                     ${group.posted_at ? `<br><small class="text-muted">Posted: ${escapeHtml(group.posted_at)}</small>` : ''}
                 </td>
                 <td>${getTypeBadge(group.post_type)}</td>

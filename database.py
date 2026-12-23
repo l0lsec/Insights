@@ -841,6 +841,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _init_inbox_tables(conn)
         _init_brand_tables(conn)
         _init_results_tables(conn)
+        _init_plan_tables(conn)
         conn.commit()
 
 
@@ -2654,6 +2655,7 @@ def add_scheduled_post(
     linkedin_post_urn: str | None = None,
     account_id: int | None = None,
     platform_post_id: str | None = None,
+    pinned: bool = False,
     db_path: str = DB_PATH,
 ) -> int:
     """Add a post to the schedule queue. Returns the scheduled post id.
@@ -2663,7 +2665,9 @@ def add_scheduled_post(
     time so the queue row records a concrete target instead of re-deciding one
     later, which is what lets two accounts on the same platform sit in the queue
     side by side. ``platform_post_id`` is the platform's own id of a post that is
-    already out, which its results are looked up by.
+    already out, which its results are looked up by. ``pinned`` keeps the time it
+    is given: nothing that re-times the queue moves it (see
+    ``redistribute_scheduled_posts``).
     """
     created_at = datetime.utcnow().isoformat(timespec="seconds")
     posted_at = created_at if status == "posted" else None
@@ -2674,11 +2678,12 @@ def add_scheduled_post(
             """
             INSERT INTO scheduled_posts
                 (social_post_id, article_id, standalone_post_id, post_type, platform, scheduled_for,
-                 status, linkedin_post_urn, created_at, posted_at, account_id, platform_post_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 status, linkedin_post_urn, created_at, posted_at, account_id, platform_post_id, pinned)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (social_post_id, article_id, standalone_post_id, post_type, platform, scheduled_for, 
-             status, linkedin_post_urn, created_at, posted_at, account_id, platform_post_id),
+             status, linkedin_post_urn, created_at, posted_at, account_id, platform_post_id,
+             1 if pinned else 0),
         )
         conn.commit()
         return cur.lastrowid
@@ -3067,7 +3072,8 @@ def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH,
     - Daily posting limits are changed
     
     The function clears all existing scheduled times for pending posts of the platform,
-    then reassigns them in order using get_next_available_slot().
+    then reassigns them in order using get_next_available_slot(). Planned posts
+    (``pinned``) keep their times, and the others are dealt out around them.
     
     Args:
         platform: The platform to redistribute ('linkedin' or 'threads')
@@ -3086,7 +3092,7 @@ def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH,
         cur = conn.execute(
             f"""
             SELECT id FROM scheduled_posts
-            WHERE platform = ? AND status = 'pending'
+            WHERE platform = ? AND status = 'pending' AND COALESCE(pinned, 0) = 0
             ORDER BY {'scheduled_for ASC, id' if keep_order else 'created_at'} ASC
             """,
             (platform,),
@@ -3103,7 +3109,7 @@ def redistribute_scheduled_posts(platform: str, db_path: str = DB_PATH,
             """
             UPDATE scheduled_posts
             SET scheduled_for = '9999-12-31T23:59:59'
-            WHERE platform = ? AND status = 'pending'
+            WHERE platform = ? AND status = 'pending' AND COALESCE(pinned, 0) = 0
             """,
             (platform,),
         )
@@ -3134,6 +3140,13 @@ def _assign_group_times(conn, groups, times):
         )
 
 
+def _movable_groups(db_path: str = DB_PATH):
+    """The pending queue as groups, earliest first, without the planned posts,
+    whose times are not the queue's to deal out."""
+    return [group for group in group_scheduled_rows(list_scheduled_posts(status='pending', db_path=db_path))
+            if not any(row['pinned'] for row in group)]
+
+
 def reorder_scheduled_posts(post_ids: List[int], db_path: str = DB_PATH) -> bool:
     """Reorder pending scheduled posts by swapping their scheduled times.
 
@@ -3144,7 +3157,7 @@ def reorder_scheduled_posts(post_ids: List[int], db_path: str = DB_PATH) -> bool
     an id stands for its whole group: its copies move with it and keep sharing
     one moment. Times are handed out per group, never per entry, which is what
     keeps a group of three from being split when it swaps places with a lone
-    entry.
+    entry. A planned post (``pinned``) keeps its time and takes no part.
 
     Args:
         post_ids: List of scheduled post IDs in the desired order
@@ -3157,7 +3170,7 @@ def reorder_scheduled_posts(post_ids: List[int], db_path: str = DB_PATH) -> bool
         return True  # Nothing to reorder
 
     by_id = {}
-    for group in group_scheduled_rows(list_scheduled_posts(status='pending', db_path=db_path)):
+    for group in _movable_groups(db_path):
         for row in group:
             by_id[row['id']] = group
 
@@ -3202,7 +3215,7 @@ def move_posts_to_position(
 
     # Every pending post, earliest first, as groups; their moments are the
     # slots the new order is dealt into.
-    groups = group_scheduled_rows(list_scheduled_posts(status='pending', db_path=db_path))
+    groups = _movable_groups(db_path)
     if len(groups) < 2:
         return True  # Not enough posts to reorder
 
@@ -3323,6 +3336,14 @@ def delete_scheduled_post(scheduled_id: int, db_path: str = DB_PATH) -> None:
     with sqlite3.connect(db_path) as conn:
         conn.execute("DELETE FROM scheduled_posts WHERE id = ?", (scheduled_id,))
         conn.commit()
+
+
+def unqueue_pending(scheduled_id: int, db_path: str = DB_PATH) -> bool:
+    """Take a post out of the queue, unless it already went out. False when it did."""
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM scheduled_posts WHERE id = ? AND status = 'pending'", (scheduled_id,))
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def clear_pending_scheduled_posts(db_path: str = DB_PATH) -> int:
@@ -3597,8 +3618,11 @@ def get_next_available_slot(platform: str = "linkedin", db_path: str = DB_PATH) 
             """
             SELECT scheduled_for FROM scheduled_posts
             WHERE status = 'pending' AND platform = ?
+            UNION
+            SELECT planned_for FROM planned_posts
+            WHERE platform = ? AND status IN ('idea', 'draft')
             """,
-            (platform,),
+            (platform, platform),
         )
         existing_times = {row['scheduled_for'] for row in cur.fetchall()}
     
@@ -3727,7 +3751,8 @@ def get_all_daily_limits(db_path: str = DB_PATH) -> dict:
 
 
 def count_scheduled_posts_for_day(platform: str, date_str: str, db_path: str = DB_PATH) -> int:
-    """Count pending scheduled posts for a platform on a specific date.
+    """Count pending scheduled posts for a platform on a specific date, with
+    the ones the month plan holds a time for there.
     
     Args:
         platform: The platform (e.g., 'linkedin', 'threads')
@@ -3739,12 +3764,12 @@ def count_scheduled_posts_for_day(platform: str, date_str: str, db_path: str = D
     with sqlite3.connect(db_path) as conn:
         cur = conn.execute(
             """
-            SELECT COUNT(*) FROM scheduled_posts
-            WHERE platform = ?
-            AND status = 'pending'
-            AND date(scheduled_for) = ?
+            SELECT (SELECT COUNT(*) FROM scheduled_posts
+                    WHERE platform = ? AND status = 'pending' AND date(scheduled_for) = ?)
+                 + (SELECT COUNT(*) FROM planned_posts
+                    WHERE platform = ? AND status IN ('idea', 'draft') AND date(planned_for) = ?)
             """,
-            (platform, date_str),
+            (platform, date_str, platform, date_str),
         )
         return cur.fetchone()[0]
 
@@ -6626,6 +6651,8 @@ def delete_social_account(account_id: int, db_path: str = DB_PATH) -> bool:
                 f"UPDATE {table} SET account_id = NULL WHERE account_id = ?",
                 (account_id,),
             )
+        # An idea was planned for this account and no other, so it goes too.
+        conn.execute("DELETE FROM planned_posts WHERE account_id = ? AND status != 'approved'", (account_id,))
         conn.execute("DELETE FROM social_accounts WHERE id = ?", (account_id,))
         if was_default:
             heir = _default_account_id(conn, platform)
@@ -8213,6 +8240,9 @@ def delete_brand(brand_id: int, db_path: str = DB_PATH) -> bool:
         cur = conn.execute("DELETE FROM brands WHERE id = ?", (brand_id,))
         for table in ("social_accounts", "articles", "content_briefs"):
             conn.execute(f"UPDATE {table} SET brand_id = NULL WHERE brand_id = ?", (brand_id,))
+        # What it already approved stays in the queue; the rest of its plan goes with it.
+        conn.execute("DELETE FROM strategies WHERE brand_id = ?", (brand_id,))
+        conn.execute("DELETE FROM planned_posts WHERE brand_id = ? AND status != 'approved'", (brand_id,))
         conn.execute(
             "UPDATE brands SET is_default = 1 WHERE id = (SELECT MIN(id) FROM brands "
             "WHERE status = 'ready') AND NOT EXISTS "
@@ -8362,3 +8392,170 @@ def set_app_setting(key: str, value, db_path: str = DB_PATH) -> None:
             "ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, "
             "updated_at = excluded.updated_at", (key, json.dumps(value), now))
         conn.commit()
+
+
+# --- The month plan: strategies and planned posts ---
+#
+# A strategy says what a brand posts about and how much. It holds nothing the
+# brand already says (who it talks to, what its posts are for).
+#
+# A planned post is one platform's version of an idea. Rows that share idea_id
+# are the same idea on several platforms, written together and approved together.
+# Its words live here, not in standalone_posts, until it is approved, so nothing
+# on Compose can queue it before then:
+#
+#     idea -> draft -> approved (then it is a scheduled post) or skipped
+#
+# planned_for is local time, like scheduled_posts.scheduled_for. An idea or a
+# draft holds its time against the ordinary queue (get_next_available_slot).
+
+_STRATEGY_JSON = {"pillars": list, "mix": dict}
+_PLANNED_UPDATABLE = {"planned_for", "topic", "content", "image_url", "status", "error", "attempts",
+                      "tried_at", "standalone_post_id", "scheduled_post_id"}
+
+
+def _init_plan_tables(conn) -> None:
+    """Create the plan tables and the pinned column. Safe to repeat."""
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(scheduled_posts)")]
+    if "pinned" not in columns:
+        conn.execute("ALTER TABLE scheduled_posts ADD COLUMN pinned INTEGER DEFAULT 0")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS strategies (
+            brand_id INTEGER PRIMARY KEY,
+            pillars TEXT,
+            keywords TEXT,
+            mix TEXT,
+            tone TEXT,
+            max_cost_usd REAL,
+            updated_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS planned_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            idea_id INTEGER NOT NULL,
+            brand_id INTEGER NOT NULL,
+            platform TEXT NOT NULL,
+            account_id INTEGER,
+            planned_for TEXT NOT NULL,
+            format TEXT NOT NULL,
+            pillar TEXT,
+            topic TEXT,
+            content TEXT,
+            image_url TEXT,
+            status TEXT NOT NULL DEFAULT 'idea',
+            error TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            tried_at TEXT,
+            standalone_post_id INTEGER,
+            scheduled_post_id INTEGER,
+            created_at TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_planned_posts_time ON planned_posts(platform, planned_for)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_planned_posts_idea ON planned_posts(idea_id)")
+
+
+def get_strategy(brand_id: int, db_path: str = DB_PATH) -> Optional[dict]:
+    """A brand's strategy, or None before one is saved."""
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM strategies WHERE brand_id = ?", (brand_id,)).fetchone()
+    if row is None:
+        return None
+    strategy = dict(row)
+    for key, kind in _STRATEGY_JSON.items():
+        value = _json_or(strategy.get(key), None)
+        strategy[key] = value if isinstance(value, kind) else kind()
+    return strategy
+
+
+def save_strategy(brand_id: int, pillars: list, keywords: str, mix: dict, tone: str,
+                  max_cost_usd: float, db_path: str = DB_PATH) -> None:
+    """Save a brand's strategy, replacing the one it had."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO strategies (brand_id, pillars, keywords, mix, tone, max_cost_usd, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (brand_id, json.dumps(pillars), keywords, json.dumps(mix), tone, max_cost_usd,
+             datetime.utcnow().isoformat(timespec="seconds")))
+        conn.commit()
+
+
+def add_planned_ideas(ideas: List[dict], db_path: str = DB_PATH) -> List[int]:
+    """Store ideas, all or none. Each is ``{brand_id, pillar, topic, posts: [{platform,
+    account_id, planned_for, format}]}``. Returns their idea ids."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    made = []
+    with sqlite3.connect(db_path) as conn:
+        last = conn.execute("SELECT COALESCE(MAX(idea_id), 0) FROM planned_posts").fetchone()[0]
+        for idea_id, idea in enumerate(ideas, start=last + 1):
+            conn.executemany(
+                "INSERT INTO planned_posts (idea_id, brand_id, platform, account_id, planned_for, format, "
+                "pillar, topic, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(idea_id, idea["brand_id"], post["platform"], post["account_id"], post["planned_for"],
+                  post["format"], idea["pillar"], idea["topic"], now) for post in idea["posts"]])
+            made.append(idea_id)
+        conn.commit()
+    return made
+
+
+def list_planned_posts(brand_id: int | None = None, date_from: str | None = None, date_to: str | None = None,
+                       idea_id: int | None = None, db_path: str = DB_PATH) -> List[dict]:
+    """Planned posts, earliest first, each with ``state``: where it really stands.
+
+    ``state`` is the status until a post is approved. After that the queue knows
+    better: 'approved' while it waits, 'posted' or 'failed' once it ran, and
+    'skipped' when it was cancelled or deleted there. ``when`` is the time it is
+    queued for, which the owner may have changed on the Schedule page.
+    """
+    sql = """
+        SELECT p.*, s.status AS queue_status, COALESCE(s.scheduled_for, p.planned_for) AS "when"
+        FROM planned_posts p LEFT JOIN scheduled_posts s ON s.id = p.scheduled_post_id
+        WHERE 1 = 1
+    """
+    params: list = []
+    for clause, value in (("p.brand_id = ?", brand_id), ("p.idea_id = ?", idea_id),
+                          ('date("when") >= ?', date_from), ('date("when") <= ?', date_to)):
+        if value is not None:
+            sql += f" AND {clause}"
+            params.append(value)
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = [dict(row) for row in conn.execute(sql + ' ORDER BY "when", p.id', params)]
+    waiting = {"pending": "approved", "posted": "posted", "failed": "failed"}
+    for row in rows:
+        row["state"] = waiting.get(row["queue_status"], "skipped") if row["status"] == "approved" else row["status"]
+    return rows
+
+
+def update_planned_post(planned_id: int, db_path: str = DB_PATH, only_if: str | None = None, **fields) -> bool:
+    """Write the given columns. With ``only_if`` nothing changes unless the post still
+    has that status. False when nothing was changed."""
+    sets = [key for key in fields if key in _PLANNED_UPDATABLE]
+    if not sets:
+        return False
+    sql = f"UPDATE planned_posts SET {', '.join(f'{key} = ?' for key in sets)} WHERE id = ?"
+    params = [fields[key] for key in sets] + [planned_id]
+    if only_if:
+        sql += " AND status = ?"
+        params.append(only_if)
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(sql, params)
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def clear_planned_posts(brand_id: int, date_from: str, date_to: str, db_path: str = DB_PATH) -> int:
+    """Drop a brand's ideas and drafts between two dates. Approved posts stay. Returns how many ideas went."""
+    where = "brand_id = ? AND status IN ('idea', 'draft') AND date(planned_for) BETWEEN ? AND ?"
+    with sqlite3.connect(db_path) as conn:
+        count = conn.execute(f"SELECT COUNT(DISTINCT idea_id) FROM planned_posts WHERE {where}",
+                             (brand_id, date_from, date_to)).fetchone()[0]
+        conn.execute(f"DELETE FROM planned_posts WHERE {where}", (brand_id, date_from, date_to))
+        conn.commit()
+    return count

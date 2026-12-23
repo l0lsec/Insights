@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+{% from "partials/brand_tabs.html" import brand_tabs %}
+{% block title %}Plan | Insights{% endblock %}
+{% block header %}Plan{% endblock %}
+{% block subtitle %}<p class="page-subtitle">A month of posts from your strategy. Nothing goes out until you approve it.</p>{% endblock %}
+{% block page_actions %}
+{% if brand and strategy %}<a class="btn btn-outline-secondary" href="{{ url_for('plan_strategy', brand=brand.id) }}">Strategy</a>{% endif %}
+{% endblock %}
+
+{# One next step at a time: a brand, then a strategy, then a plan, then approving it. #}
+
+{% block content %}
+<style>
+    .plan-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; margin-bottom: 1.25rem; }
+    .plan-bar { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; margin-bottom: 1rem; }
+    .plan-bar h2 { margin: 0; min-width: 10rem; text-align: center; }
+    .plan-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .plan-weekday { background: var(--canvas); color: var(--muted); font-size: .8rem; padding: .4rem .5rem; }
+    .plan-day { background: var(--surface); min-height: 6.5rem; padding: .35rem; min-width: 0; }
+    .plan-week .plan-day { min-height: 16rem; }
+    .plan-day.is-outside { background: var(--canvas); }
+    .plan-day.is-today .plan-date { background: var(--brand-500); color: var(--surface); border-radius: 999px; }
+    .plan-date { display: inline-block; min-width: 1.5rem; padding: 0 .35rem; text-align: center; font-size: .82rem; color: var(--muted); }
+    .plan-date-long { display: none; }
+    .plan-idea { display: block; margin-top: .3rem; padding: .3rem .45rem; border-radius: 6px; border: 1px solid var(--line); border-left: 3px solid var(--line-strong); font-size: .78rem; line-height: 1.3; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+    .plan-idea:hover { border-color: var(--brand-400); }
+    .plan-idea small { display: block; color: var(--muted); }
+    .plan-month .plan-topic { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .plan-idea-draft { border-left-color: var(--warn); }
+    .plan-idea-approved { border-left-color: var(--ok); }
+    .plan-idea-posted { border-left-color: var(--ok); opacity: .7; }
+    .plan-idea-failed { border-left-color: var(--danger); }
+    .plan-idea-idea { border-style: dashed; border-left-style: solid; }
+    .plan-queued { display: block; margin-top: .3rem; font-size: .75rem; }
+    .plan-key { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; font-size: .82rem; color: var(--muted); margin: .75rem 0 0; }
+    .plan-key i { display: inline-block; width: 3px; height: .9rem; margin-right: .4rem; vertical-align: -2px; }
+    @media (max-width: 767px) {
+        .plan-grid { display: block; background: none; border: 0; }
+        .plan-weekday, .plan-day.is-empty { display: none; }
+        .plan-day, .plan-week .plan-day { min-height: 0; border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; margin-bottom: .5rem; }
+        .plan-date { display: none; }
+        .plan-date-long { display: block; font-weight: 600; font-size: .9rem; }
+        .plan-idea { font-size: .9rem; padding: .6rem .75rem; }
+    }
+</style>
+
+{% if not brand %}
+<div class="plan-card">
+    <h2 class="h5">First, who is posting?</h2>
+    <p>A plan is written for a brand: what it does, who it talks to and how it sounds. It takes three short steps.</p>
+    <a class="btn btn-primary" href="{{ url_for('brand_page') }}">Set up your brand</a>
+</div>
+
+{% elif not strategy %}
+<div class="plan-bar">{{ brand_tabs(brands, brand, 'plan_page') }}</div>
+<div class="plan-card">
+    <h2 class="h5">What should {{ brand.name }} post about?</h2>
+    {% if can_post %}
+    <p>Pick a few themes and how many posts a week. Insights drafts both for you to change, then fills the month from them.</p>
+    <a class="btn btn-primary" href="{{ url_for('plan_strategy', brand=brand.id) }}">Set the strategy</a>
+    {% else %}
+    <p>No account speaks for {{ brand.name }} yet, so there is nowhere to post. Tick its accounts first.</p>
+    <a class="btn btn-primary" href="{{ url_for('brand_edit', brand_id=brand.id) }}">Choose its accounts</a>
+    {% endif %}
+</div>
+
+{% else %}
+<div class="plan-bar">
+    {{ brand_tabs(brands, brand, 'plan_page', month=month, view=view) }}
+    <div class="nav nav-pills" role="group" aria-label="View">
+        {% for key, name in [('month', 'Month'), ('week', 'Week')] %}
+        <a class="nav-link{% if view == key %} active{% endif %}" href="{{ url_for('plan_page', brand=brand.id, month=month, view=key) }}"{% if view == key %} aria-current="true"{% endif %}>{{ name }}</a>
+        {% endfor %}
+    </div>
+</div>
+
+{% if request.args.get('saved') and not planned %}<div class="alert alert-success">Strategy saved. Next, fill {{ month_name }} from it.</div>
+{% elif request.args.get('saved') %}<div class="alert alert-success">Strategy saved. What is already planned stays as it is.</div>{% endif %}
+
+<div class="plan-card" id="plan-next" aria-live="polite">
+    {% if waiting %}
+    <h2 class="h5">{{ waiting }} post{{ '' if waiting == 1 else 's' }} {{ 'is' if waiting == 1 else 'are' }} waiting for you</h2>
+    <p class="mb-3">Read each one, then approve, edit or skip it.{% if counts.idea %} The other {{ counts.idea }} {{ 'is' if counts.idea == 1 else 'are' }} written a week before {{ 'its' if counts.idea == 1 else 'their' }} time.{% endif %}</p>
+    <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-primary btn-lg" href="{{ url_for('plan_approve_page', brand=brand.id, month=month) }}">Start approving</a>
+    {% if counts.idea and not over %}<button type="button" class="btn btn-outline-primary btn-lg" id="write-btn">Write the other {{ counts.idea }} now</button>
+    {% elif not over %}<button type="button" class="btn btn-outline-primary btn-lg" id="fill-btn">{{ 'Fill the gaps in ' ~ month_name if planned else 'Plan ' ~ month_name }}</button>{% endif %}
+    </div>
+    {% elif over %}
+    <h2 class="h5">{{ month_name }} is over</h2>
+    <a class="btn btn-primary" href="{{ url_for('plan_page', brand=brand.id) }}">Go to the current plan</a>
+    {% elif not planned %}
+    <h2 class="h5">Nothing is planned for {{ month_name }} yet</h2>
+    <p class="mb-3">Insights picks the times and topics from your strategy, works around what is already queued, and leaves out what you covered in the last 90 days.</p>
+    <button type="button" class="btn btn-primary btn-lg" id="fill-btn">Plan {{ month_name }}</button>
+    {% else %}
+    <h2 class="h5">{% if counts.idea %}{{ counts.idea }} idea{{ '' if counts.idea == 1 else 's' }} for {{ month_name }}, not written yet{% else %}{{ month_name }} is all set{% endif %}</h2>
+    <p class="mb-3">{% if counts.idea %}Each is written a week before its time. To approve the whole month in one sitting, have them all written now. Open an idea to change what it is about.{% else %}Everything in it is approved.{% endif %}</p>
+    <div class="d-flex flex-wrap gap-2">
+    {% if counts.idea %}<button type="button" class="btn btn-primary" id="write-btn">Write them all now</button>{% endif %}
+    <button type="button" class="btn btn-outline-primary" id="fill-btn">Fill the gaps in {{ month_name }}</button>
+    </div>
+    {% endif %}
+    <div class="form-text mt-2" id="plan-wait" role="status">{% if writing %}Writing drafts. They show up here as they are ready.{% endif %}</div>
+</div>
+
+<div class="plan-card">
+    <div class="plan-bar justify-content-between">
+        {% if view == 'week' %}
+        <a class="btn btn-outline-secondary" href="{{ url_for('plan_page', brand=brand.id, month=month, view='week', week=week - 1) if week else url_for('plan_page', brand=brand.id, month=previous, view='week') }}">{{ 'Earlier week' if week else 'Earlier month' }}</a>
+        <h2 class="h5">{{ weeks[0][0].strftime('%b') }} {{ weeks[0][0].day }} to {{ weeks[0][6].strftime('%b') }} {{ weeks[0][6].day }}</h2>
+        <a class="btn btn-outline-secondary" href="{{ url_for('plan_page', brand=brand.id, month=month, view='week', week=week + 1) if week + 1 < week_count else url_for('plan_page', brand=brand.id, month=following, view='week') }}">{{ 'Later week' if week + 1 < week_count else 'Later month' }}</a>
+        {% else %}
+        <a class="btn btn-outline-secondary" href="{{ url_for('plan_page', brand=brand.id, month=previous) }}">Earlier</a>
+        <h2 class="h5">{{ month_name }}</h2>
+        <a class="btn btn-outline-secondary" href="{{ url_for('plan_page', brand=brand.id, month=following) }}">Later</a>
+        {% endif %}
+    </div>
+    <div class="plan-grid plan-{{ view }}">
+        {% for name in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] %}<div class="plan-weekday" aria-hidden="true">{{ name }}</div>{% endfor %}
+        {% for week_days in weeks %}{% for day in week_days %}
+        {% set key = day.isoformat() %}
+        <div class="plan-day{% if day.month != first.month %} is-outside{% endif %}{% if day == today %} is-today{% endif %}{% if not by_day.get(key) %} is-empty{% endif %}">
+            <span class="plan-date">{{ day.day }}</span><span class="plan-date-long">{{ day.strftime('%A, %b') }} {{ day.day }}</span>
+            {% for idea in by_day.get(key, []) %}
+            <a class="plan-idea plan-idea-{{ idea.state }}" href="{{ url_for('plan_approve_page', brand=brand.id, month=month, idea=idea.id) if idea.state in ('idea', 'draft') else url_for('schedule_list') }}"
+               title="{{ state_words[idea.state] }}: {{ idea.topic }}">
+                <span class="plan-topic">{{ idea.topic }}</span>
+                <small>{{ idea.time }} · {{ idea.platforms|join(', ') }}{% if idea.photo %} · photo{% endif %}{% if view == 'week' %}<br>{{ idea.pillar }}{% endif %}
+                    <span class="visually-hidden">{{ state_words[idea.state] }}</span></small>
+                {% if idea.state == 'idea' and idea.error %}<small class="text-danger">{{ idea.error }}</small>{% endif %}
+            </a>
+            {% endfor %}
+            {% if queued.get(key) %}<a class="plan-queued text-muted" href="{{ url_for('schedule_list', status='pending', date_from=key, date_to=key) }}">{{ queued[key] }} more queued</a>{% endif %}
+        </div>
+        {% endfor %}{% endfor %}
+    </div>
+    <div class="plan-key">
+        <span><i style="background: var(--line-strong)"></i>Not written yet</span>
+        <span><i style="background: var(--warn)"></i>Waiting for you</span>
+        <span><i style="background: var(--ok)"></i>Approved or posted</span>
+        <span><i style="background: var(--danger)"></i>Failed</span>
+    </div>
+</div>
+
+{% if planned %}
+<div class="plan-card">
+    <h2 class="h5">Themes in {{ month_name }}</h2>
+    {% set total = themes.values()|sum %}
+    <ul class="mb-3">
+        {% for p in strategy.pillars %}<li>{{ p.name }}: {{ themes.get(p.name, 0) }} post{{ '' if themes.get(p.name, 0) == 1 else 's' }}, {{ (themes.get(p.name, 0) / total * 100)|round|int }}% <span class="text-muted">(you asked for {{ p.share }}%)</span></li>{% endfor %}
+    </ul>
+    {% if counts.idea or counts.draft %}
+    <button type="button" class="btn btn-danger-quiet" id="clear-btn">Clear what is not approved</button>
+    {% endif %}
+</div>
+{% endif %}
+{% endif %}
+
+<script>
+const PLAN = { brand: {{ (brand.id if brand else none)|tojson }}, month: {{ month|default('')|tojson }}, writing: {{ (writing|default(false))|tojson }}, waiting: {{ waiting|default(0)|tojson }} };
+
+async function planPost(url, keepalive) {
+    const body = new FormData();
+    body.append('brand', PLAN.brand);
+    body.append('month', PLAN.month);
+    const res = await fetch(url, { method: 'POST', body, keepalive: !!keepalive, headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data.error) return data;
+    const error = new Error(data.error || `Request failed (${res.status})`);
+    if (data.error) error.userMessage = data.error;
+    throw error;
+}
+
+function showPlan() {
+    window.location.href = `{{ url_for('plan_page') }}?brand=${PLAN.brand}&month=${PLAN.month}`;
+}
+
+// Drafts arrive one by one in the background; the page follows until they are done.
+async function followWriting(was) {
+    let now;
+    try {
+        now = await (await fetch(`{{ url_for('plan_status') }}?brand=${PLAN.brand}`)).json();
+    } catch (error) { return; }  // offline: the next visit shows them
+    if (now.writing) {
+        document.getElementById('plan-wait').textContent = now.waiting
+            ? `Writing drafts. ${now.waiting} ${now.waiting === 1 ? 'is' : 'are'} ready so far.` : 'Writing drafts. The first ones take a minute.';
+        setTimeout(() => followWriting(was), 4000);
+    } else if (now.waiting !== was) showPlan();
+    else document.getElementById('plan-wait').textContent = '';
+}
+
+const fillButton = document.getElementById('fill-btn');
+if (fillButton) fillButton.addEventListener('click', () => {
+    const wait = document.getElementById('plan-wait');
+    wait.textContent = 'Choosing times and topics takes up to a minute.';
+    Insights.busy(fillButton, planPost('{{ url_for("plan_fill_month") }}'), { label: 'Planning…' }).then(data => {
+        Insights.toast(data.message, data.ideas ? 'success' : 'info');
+        if (data.ideas) setTimeout(showPlan, 2500);
+        else wait.textContent = '';
+    }).catch(error => {
+        wait.textContent = '';
+        Insights.toast(Insights.explain(error, 'Could not plan the month.'), 'error');
+    });
+});
+
+const writeButton = document.getElementById('write-btn');
+if (writeButton) writeButton.addEventListener('click', () => {
+    Insights.busy(writeButton, planPost('{{ url_for("plan_write_month") }}'), { label: 'Starting…' }).then(() => {
+        writeButton.disabled = true;
+        document.getElementById('plan-wait').textContent = 'Writing drafts takes a few minutes for a month. You can leave this page.';
+        setTimeout(() => followWriting(PLAN.waiting), 3000);
+    }).catch(error => Insights.toast(Insights.explain(error, 'Could not start writing.'), 'error'));
+});
+
+const clearButton = document.getElementById('clear-btn');
+if (clearButton) clearButton.addEventListener('click', async () => {
+    const chips = document.querySelectorAll('.plan-idea-idea, .plan-idea-draft');
+    const result = await Insights.deferred(o => planPost('{{ url_for("plan_clear") }}', o.keepalive), {
+        message: 'Cleared what was not approved.',
+        hide: () => { chips.forEach(chip => { chip.hidden = true; chip.style.display = 'none'; }); clearButton.hidden = true; },
+        restore: () => { chips.forEach(chip => { chip.hidden = false; chip.style.display = ''; }); clearButton.hidden = false; },
+        failMessage: 'The plan is as it was.',
+    });
+    if (result.committed) showPlan();
+});
+
+if (PLAN.writing) followWriting(PLAN.waiting);
+</script>
+{% endblock %}

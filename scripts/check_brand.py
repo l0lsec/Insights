@@ -177,10 +177,12 @@ def section_none():
     account = rig.account("linkedin", "l1", "coach-li")
     brand = rig.db.create_brand(**COACH, status="ready")
     rig.db.set_brand_accounts(brand, [account])
-    branded = g.drive_writers(rig)
+    # The month plan never writes without a brand, so there is no plain prompt to hold it against.
+    branded = [r for r in g.drive_writers(rig) if r["file"] != "month_plan.py"]
     # Saved, but chosen against: "No brand" writes what no brand at all does.
     declined = g.drive_writers(rig, brand="0")
-    check(len(plain) == len(branded) == len(declined) == len(g.writer_call_sites()), "the three runs differ in length")
+    sites = [s for s in g.writer_call_sites() if s["file"] != "month_plan.py"]
+    check(len(plain) == len(branded) == len(declined) == len(sites), "the three runs differ in length")
 
     import brand_profile
     block = brand_profile.brand_context(rig.db.get_brand(brand)) + "\n\n"

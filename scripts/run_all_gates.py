@@ -647,12 +647,42 @@ RESULTS_GATES = [
      ("docs",)),
 ]
 
+# The month plan: a strategy, a month filled from it, and its approval. One script, one
+# gate per claim, picked by argument. The model is a stand-in and no platform is reached.
+# One runs the Approve page's own script under node against the real routes.
+MONTH_PLAN_GATES = [
+    ("check_month_plan.py", "MONTH_PLAN_FILL_OK",
+     "a planned month matches the strategy's counts and theme shares, counts what is queued, and never breaks a daily limit or double-books a time",
+     ("fill",)),
+    ("check_month_plan.py", "MONTH_PLAN_TIMES_OK",
+     "a missed or failed post and a changed time or limit re-time the ordinary queue and leave planned posts where they were",
+     ("times",)),
+    ("check_month_plan.py", "MONTH_PLAN_TOPICS_OK",
+     "ideas avoid what was covered in the last 90 days and each other, and a model that fails plans nothing",
+     ("topics",)),
+    ("check_month_plan.py", "MONTH_PLAN_WRITE_OK",
+     "drafts are written a week ahead as the brand, inside the cost cap, and one too long or with no photo is held back",
+     ("write",)),
+    ("check_month_plan.py", "MONTH_PLAN_APPROVE_OK",
+     "nothing reaches the queue without an approval, an approval lands once at its time, and Undo takes it back",
+     ("approve",)),
+    ("check_month_plan.py", "MONTH_PLAN_STRATEGY_OK",
+     "a strategy is drafted from the brand, saved with shares that add up to 100, and nothing changes before Save",
+     ("strategy",)),
+    ("check_month_plan.py", "MONTH_PLAN_UI_OK",
+     "the Plan pages say the next step at every stage, are escaped, and a week is approved from the keyboard alone, under node",
+     ("ui",)),
+    ("check_month_plan.py", "MONTH_PLAN_DOCS_OK",
+     "every Plan section is registered here, the README covers it, and no real business is named",
+     ("docs",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
              + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES
-             + RESULTS_GATES)
+             + RESULTS_GATES + MONTH_PLAN_GATES)
 
 
 def _unpack(entry):
