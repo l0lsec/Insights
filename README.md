@@ -55,6 +55,7 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 - **Command Center** - Central hub for generating posts from prompts, URLs, saved sources, or free text
 - **Long Lists** - The saved-posts list shows 20 cards and loads the next 20 as you scroll down (switch it off with *Load as I scroll*), and *Load all* loads every post matching the current filters in batches of 100, with progress and a way to stop
 - **Multi-Platform Generation** - Create multiple posts per platform in a single batch (1-21 posts)
+- **Brands** - Describe each business you post for once (or let Insights read its website), and every draft starts from who it is, who it talks to and how it sounds. See [Brands](#brands)
 - **Tone Selection** - Choose from professional, casual, witty, educational, or promotional tones
 - **Image Management** - Upload images, search stock photos (Unsplash, Pexels, Pixabay), and attach to posts
 - **Bulk Operations** - Bulk edit, delete, find-and-replace, and image assignment across posts
@@ -175,6 +176,7 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `scripts/` | Completion gates and their runners. `run_all_gates.py` runs every gate; each `check_*.py` proves one claim about the app against a throwaway database |
 | `database.py` | SQLite database operations for feeds, episodes, articles, posts, schedules, sources, library, and more |
 | `content_agent.py` | Content brief orchestrator - researches sources and prepares draft posts and articles for review |
+| `brand_profile.py` | Brands - what each writer is told about who is speaking, which brand a post is written as, and learning one from a website and published posts |
 | `content_library.py` | Content Library engine - archive scanning, event grouping, taxonomy learning, classification, and copy planning |
 | `media_probe.py` | Filesystem and media inspection - cloud-placeholder detection, hydration budgeting, HEIC/video thumbnails and metadata |
 | `document_extractor.py` | Text extraction from uploaded PDF, Word, PowerPoint, Excel, CSV, HTML, and plain-text documents |
@@ -189,7 +191,7 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `instagram_client.py` | Instagram Graph API client - OAuth flow, feed posts, carousels, Reels, and Stories |
 | `github_client.py` | GitHub repo URL parsing and metadata/README fetching for source ingestion |
 | `stock_images.py` | Stock image search across Unsplash, Pexels, and Pixabay with keyword extraction |
-| `templates/` | Flask HTML templates for all pages (feeds, articles, compose, schedule, library, etc.) |
+| `templates/` | Flask HTML templates for all pages (feeds, articles, compose, schedule, library, `brand.html`, etc.) |
 | `static/` | Static assets (logo, favicon) |
 | `insights.db` | Local SQLite database (created on first run) |
 
@@ -636,6 +638,47 @@ Create JIRA issues directly from extracted action items. Set the following envir
 - `JIRA_PROJECT_KEY` - project key for new issues
 
 Select action items on any results page and click **Create JIRA Tickets**. Each ticket includes the source context (episode title and summary) so your team has immediate background. Ticket status syncs live from JIRA whenever you view the tickets page.
+
+### Brands
+
+A brand is a business you post as: what it does, who it talks to, what its posts
+are for, its offers and links, how it sounds, what it never says, its colors and
+its logo. Open **Create > Brand** to set one up in three steps:
+
+1. **Your website.** Insights reads the home page and up to five more pages on
+   the same site. No website, or one built entirely in JavaScript (which gives
+   almost no words to read)? Describe the business in a few sentences instead.
+   If Outreach is set up, what you wrote there is used word for word.
+2. **Three questions.** Who you are talking to, why you post, and which
+   connected accounts speak for this brand. How you sound is learned from what
+   those accounts already published.
+3. **Review.** Every answer can be edited and says where it came from. Nothing
+   uses the brand until you press **Save brand**, and you can leave at any step
+   and pick it up again.
+
+From then on every draft is told who is speaking: Compose, articles, their social
+posts and AI edits, the Content Agent, and drafts Claude or Codex write over MCP.
+
+- **More than one brand.** Each connected account speaks for one brand, and the
+  accounts you tick decide which one writes. If they belong to two, Insights asks
+  before writing anything: choose one under **Write as**, or untick an account.
+  A content brief is asked when it is saved, because it runs on its own.
+- **Articles** have no account, so they use the brand marked *Writes your
+  articles*, or the one you pick under **Write as**. An article's posts and edits
+  keep the brand it was written as, and its posts are refused for a platform whose
+  default account speaks for another brand.
+- **No brand** under **Write as** writes exactly what Insights wrote before brands.
+- An account that speaks for no brand has no say: ticked alone, its drafts are
+  written without one.
+- **Read the website again**, on a saved brand, fills in fresh text for you to
+  check. It saves nothing by itself.
+
+Website text is treated as material to read, never as instructions, and the reader
+refuses private addresses, including through a redirect. Drafting a profile makes
+one AI call, metered as `brand_profile` under Usage & cost.
+
+Verify with `python scripts/check_brand.py <section>` (see the file for the
+sections).
 
 ### Managing Accounts and Cross-Posting
 

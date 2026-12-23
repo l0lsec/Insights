@@ -93,6 +93,17 @@
                             <option value="technical">Technical Deep-Dive - Detailed for practitioners</option>
                         </select>
                     </div>
+                    {% set who = brand_state() %}
+                    {% if who.brands %}
+                    {% from "partials/write_as.html" import write_as_options %}
+                    <div class="mb-3">
+                        <label for="article-brand" class="form-label fw-bold">Write as</label>
+                        <select class="form-select" id="article-brand" name="brand">
+                            {{ write_as_options(who, selected=who.brands[0].id) }}
+                        </select>
+                        <div class="form-text">Its social posts and AI edits keep this voice too.</div>
+                    </div>
+                    {% endif %}
                     <div class="mb-3">
                         <label for="extra_context" class="form-label fw-bold">Additional Context <span class="text-muted fw-normal">(optional)</span></label>
                         <textarea class="form-control" id="extra_context" name="extra_context" rows="3"

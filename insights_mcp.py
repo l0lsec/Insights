@@ -127,17 +127,28 @@ def _state(conn, ids):
 # ── tools ────────────────────────────────────────────────────────────────
 
 def tool_get_writing_guide(db, args):
+    import brand_profile
     import insights
 
     wanted = [_platform(p) for p in (args.get("platforms") or PLATFORMS)]
+    try:
+        brands = database.list_brands(ready_only=True, db_path=db)
+    except sqlite3.OperationalError:
+        brands = []  # the app adds the table when it starts, and has not run since brands shipped
+    # A draft goes to its platform's default account. With brands set up, only
+    # that account's posts are examples: another account may speak for another brand.
+    accounts = {p: database.get_default_social_account(p, db_path=db) for p in wanted} if brands else {}
     examples = {}
     with _connect(db) as conn:
         for platform in wanted:
+            account = accounts.get(platform)
             rows = conn.execute(
                 "SELECT content FROM standalone_posts WHERE platform = ? AND used = 1 "
-                "ORDER BY created_at DESC LIMIT 3", (platform,)).fetchall()
+                "AND (? IS NULL OR account_id IS NULL OR account_id = ?) "
+                "ORDER BY created_at DESC LIMIT 3",
+                (platform, *([account["id"] if account else None] * 2))).fetchall()
             examples[platform] = [r["content"] for r in rows]
-    return {
+    guide = {
         "house_style": insights.NO_EM_DASH_RULE,
         "platforms": {p: {"guideline": insights.PLATFORM_GUIDELINES.get(p, ""),
                           "max_characters": CHAR_LIMITS.get(p)} for p in wanted},
@@ -149,6 +160,16 @@ def tool_get_writing_guide(db, args):
             "them there and decides what to queue or publish. Write one post per call "
             "entry; give the same copy several platforms only when it fits all of them."),
     }
+    if brands:
+        by_id = {b["id"]: b for b in brands}
+        guide["who_each_platform_speaks_for"] = {
+            p: by_id[a["brand_id"]]["name"] if a and a["brand_id"] in by_id else None
+            for p, a in accounts.items()}
+        guide["brands"] = {b["name"]: brand_profile.brand_context(b) for b in brands}
+        guide["how_brands_work"] = (
+            "Write each post as the one brand its platform speaks for, and never mix two brands in a "
+            "post. Do not give one piece of copy platforms that speak for different brands.")
+    return guide
 
 
 def tool_list_sources(db, args):
@@ -353,9 +374,10 @@ def tool_update_draft(db, args):
 
 TOOLS = {
     "get_writing_guide": (tool_get_writing_guide, {
-        "description": ("The house style, each platform's rules and length limit, the tones, and a few "
-                        "already-published posts per platform as examples of the owner's voice. Read "
-                        "this before writing posts."),
+        "description": ("The house style, each platform's rules and length limit, the tones, the brand "
+                        "each platform speaks for (who they are, who they talk to, how they sound), and "
+                        "a few already-published posts per platform as examples of the owner's voice. "
+                        "Read this before writing posts."),
         "inputSchema": {"type": "object", "properties": {
             "platforms": {"type": "array", "items": {"type": "string", "enum": list(PLATFORMS)},
                           "description": "Limit to these platforms (default: all)."}},

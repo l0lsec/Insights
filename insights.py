@@ -824,6 +824,12 @@ def extract_action_items(text: str) -> List[str]:
         raise RuntimeError("Failed to extract action items") from exc
 
 
+def _brand_block(brand: str) -> str:
+    """The brand's lines ahead of a writing request; nothing at all when there is no brand."""
+    brand = (brand or "").strip()
+    return f"{brand}\n\n" if brand else ""
+
+
 def generate_article(
     transcript: str,
     summary: str,
@@ -833,6 +839,7 @@ def generate_article(
     style: str = "blog",
     extra_context: str | None = None,
     is_text_source: bool = False,
+    brand: str = "",
 ) -> str:
     """Generate an article about a specific topic based on podcast or article content.
 
@@ -854,6 +861,8 @@ def generate_article(
         Optional additional context or instructions from the user.
     is_text_source: bool
         True if the source is a text article, False if it's a podcast.
+    brand: str
+        Who is speaking, from ``brand_profile.brand_context``; empty for no brand.
 
     Returns
     -------
@@ -912,9 +921,12 @@ def generate_article(
                 {
                     "role": "system",
                     "content": (
-                        "You are an expert tech writer specializing in cybersecurity, privacy, "
-                        "and technology topics. You write compelling, well-researched articles "
-                        "that inform and engage readers. Use markdown formatting for the article "
+                        ("You are an expert writer who writes for the business described under "
+                         "WHO IS SPEAKING. You write compelling, well-researched articles "
+                         if brand else
+                         "You are an expert tech writer specializing in cybersecurity, privacy, "
+                         "and technology topics. You write compelling, well-researched articles ")
+                        + "that inform and engage readers. Use markdown formatting for the article "
                         "with proper headings, paragraphs, and emphasis where appropriate. "
                         + NO_EM_DASH_RULE
                     ),
@@ -922,7 +934,8 @@ def generate_article(
                 {
                     "role": "user",
                     "content": (
-                        f"Based on the following {source_type} content, write an article focused on: {topic}\n\n"
+                        _brand_block(brand)
+                        + f"Based on the following {source_type} content, write an article focused on: {topic}\n\n"
                         f"Style: {style_instruction}\n\n"
                         f"{source_label}: {podcast_title}\n"
                         f"{content_label}: {episode_title}\n\n"
@@ -934,7 +947,9 @@ def generate_article(
                         "2. Provides valuable insights on the topic\n"
                         f"3. References specific points from the {source_type}\n"
                         "4. Includes a strong conclusion with takeaways\n"
-                        "5. Is suitable for a tech/security focused audience\n"
+                        + ("5. Suits the people the business above talks to\n" if brand else
+                           "5. Is suitable for a tech/security focused audience\n")
+                        +
                         f"{credit_instruction}"
                     ),
                 },
@@ -958,6 +973,7 @@ def generate_social_copy(
     platforms: List[str] | None = None,
     posts_per_platform: int = 10,
     extra_context: str | None = None,
+    brand: str = "",
 ) -> dict:
     """Generate social media promotional copy with hashtags for different platforms.
 
@@ -973,6 +989,8 @@ def generate_social_copy(
         Number of unique posts to generate per platform. Defaults to 1.
     extra_context: str | None
         Optional additional context or instructions for generating posts.
+    brand: str
+        Who is speaking, from ``brand_profile.brand_context``; empty for no brand.
 
     Returns
     -------
@@ -1032,8 +1050,10 @@ def generate_social_copy(
                 {
                     "role": "system",
                     "content": (
-                        "You are a social media marketing expert specializing in tech and cybersecurity content. "
-                        "You create engaging, platform-optimized promotional copy that drives engagement and clicks. "
+                        ("You are a social media marketing expert who writes for the business described "
+                         "under WHO IS SPEAKING. " if brand else
+                         "You are a social media marketing expert specializing in tech and cybersecurity content. ")
+                        + "You create engaging, platform-optimized promotional copy that drives engagement and clicks. "
                         "You understand each platform's unique culture and best practices. "
                         "When asked to create multiple posts, you ensure each one is genuinely unique with different "
                         "angles, hooks, questions, or perspectives - not just rewording the same message. "
@@ -1043,14 +1063,17 @@ def generate_social_copy(
                 {
                     "role": "user",
                     "content": (
-                        f"Generate promotional social media copy for the following article:\n\n"
+                        _brand_block(brand)
+                        + f"Generate promotional social media copy for the following article:\n\n"
                         f"TOPIC: {article_topic}\n\n"
                         f"ARTICLE EXCERPT:\n{article_content[:3000]}\n\n"
                         + (f"ADDITIONAL CONTEXT/INSTRUCTIONS:\n{extra_context}\n\n" if extra_context else "")
                         + f"Create platform-specific promotional posts for each of these platforms:\n{platform_list}\n\n"
                         "For each post:\n"
                         "1. Write copy optimized for that platform's audience and format\n"
-                        "2. Include relevant hashtags (tech, cybersecurity, privacy focused)\n"
+                        + ("2. Include hashtags relevant to the topic and the business above\n" if brand else
+                           "2. Include relevant hashtags (tech, cybersecurity, privacy focused)\n")
+                        +
                         "3. Include a call-to-action or hook\n"
                         "4. Make it shareable and engaging\n"
                         f"{multi_post_instruction}"
@@ -1087,6 +1110,7 @@ def refine_article(
     current_content: str,
     user_feedback: str,
     article_topic: str,
+    brand: str = "",
 ) -> str:
     """Refine an article based on user feedback using AI.
 
@@ -1098,6 +1122,8 @@ def refine_article(
         User's instructions for how to modify the article.
     article_topic: str
         The article's topic for context.
+    brand: str
+        Who is speaking, from ``brand_profile.brand_context``; empty for no brand.
 
     Returns
     -------
@@ -1114,8 +1140,10 @@ def refine_article(
                 {
                     "role": "system",
                     "content": (
-                        "You are an expert editor specializing in tech and cybersecurity content. "
-                        "You help refine and improve articles based on user feedback while maintaining "
+                        ("You are an expert editor who works for the business described under "
+                         "WHO IS SPEAKING. " if brand else
+                         "You are an expert editor specializing in tech and cybersecurity content. ")
+                        + "You help refine and improve articles based on user feedback while maintaining "
                         "the article's voice, structure, and key points. Return the complete revised "
                         "article in markdown format. "
                         + NO_EM_DASH_RULE
@@ -1124,7 +1152,8 @@ def refine_article(
                 {
                     "role": "user",
                     "content": (
-                        f"Please revise the following article based on my feedback.\n\n"
+                        _brand_block(brand)
+                        + f"Please revise the following article based on my feedback.\n\n"
                         f"ARTICLE TOPIC: {article_topic}\n\n"
                         f"CURRENT ARTICLE:\n{current_content}\n\n"
                         f"MY FEEDBACK/INSTRUCTIONS:\n{user_feedback}\n\n"
@@ -1156,6 +1185,7 @@ def generate_posts_from_prompt(
     use_local: bool = False,
     provider: str | None = None,
     model: str | None = None,
+    brand: str = "",
 ) -> dict:
     """Generate social media posts from a freeform prompt/topic."""
     if platforms is None:
@@ -1186,7 +1216,8 @@ def generate_posts_from_prompt(
                 {
                     "role": "user",
                     "content": (
-                        f"Create social media posts about the following topic/prompt:\n\n"
+                        _brand_block(brand)
+                        + f"Create social media posts about the following topic/prompt:\n\n"
                         f"TOPIC/PROMPT: {prompt}\n\n"
                         f"TONE: {tone_instruction}\n\n"
                         + (f"ADDITIONAL CONTEXT:\n{extra_context}\n\n" if extra_context else "")
@@ -1225,6 +1256,7 @@ def generate_posts_from_url(
     use_local: bool = False,
     provider: str | None = None,
     model: str | None = None,
+    brand: str = "",
 ) -> dict:
     """Generate social media posts based on content from a URL."""
     import re
@@ -1343,7 +1375,8 @@ def generate_posts_from_url(
                 {
                     "role": "user",
                     "content": (
-                        f"Create social media posts to share this web content:\n\n"
+                        _brand_block(brand)
+                        + f"Create social media posts to share this web content:\n\n"
                         f"SOURCE URL (MUST be included verbatim in every post): {url}\n\n"
                         f"{extracted_content}\n\n"
                         f"TONE: {tone_instruction}\n\n"
@@ -1542,6 +1575,7 @@ def generate_posts_from_text(
     source_url: str | None = None,
     provider: str | None = None,
     model: str | None = None,
+    brand: str = "",
 ) -> dict:
     """Generate social media posts from user-provided text content.
 
@@ -1603,7 +1637,8 @@ def generate_posts_from_text(
                 {
                     "role": "user",
                     "content": (
-                        f"Transform the following content into social media posts:\n\n"
+                        _brand_block(brand)
+                        + f"Transform the following content into social media posts:\n\n"
                         f"{topic_section}"
                         f"{url_section}"
                         f"CONTENT:\n{text[:5000]}\n\n"
@@ -1734,6 +1769,7 @@ def generate_posts_from_images(
     use_local: bool = False,
     provider: str | None = None,
     model: str | None = None,
+    brand: str = "",
 ) -> dict:
     """Generate social media posts by analysing one or more images.
 
@@ -1764,7 +1800,8 @@ def generate_posts_from_images(
             {
                 "type": "text",
                 "text": (
-                    f"Look at the image and write social media posts about it.\n"
+                    _brand_block(brand)
+                    + f"Look at the image and write social media posts about it.\n"
                     f"{prompt_section}"
                     f"{extra_section}"
                     f"Tone: {tone_instruction}\n"

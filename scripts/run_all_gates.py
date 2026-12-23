@@ -575,11 +575,48 @@ UX_GATES = [
 
 NOT_GATES = {}
 
+# Brands: who each draft is written for. One script, one gate per claim, picked
+# by argument. The model is a recorder and every web page is served from the
+# gate, so nothing is billed or fetched. One runs Compose's own functions under
+# node against the server's answers.
+BRAND_GATES = [
+    ("check_brand.py", "BRAND_SCHEMA_OK",
+     "an old database gains brands without loss, an account speaks for one brand, and deleting a brand unlinks it",
+     ("schema",)),
+    ("check_brand.py", "BRAND_CALLS_OK",
+     "every field of the brand reaches every call that writes, and a new call that skips it is caught",
+     ("calls",)),
+    ("check_brand.py", "BRAND_NONE_OK",
+     "a brand only adds its own block to a prompt, and No brand writes what having none does",
+     ("none",)),
+    ("check_brand.py", "BRAND_APART_OK",
+     "the ticked accounts decide which brand writes, nothing crosses over, and a mix asks before the model is called",
+     ("apart",)),
+    ("check_brand.py", "BRAND_READ_OK",
+     "the site reader takes six pages of one site, refuses a redirect to a private address and says when a site has no words",
+     ("read",)),
+    ("check_brand.py", "BRAND_DRAFT_OK",
+     "a drafted profile keeps the owner's words, cites its pages, drops invented links and survives a failed model",
+     ("draft",)),
+    ("check_brand.py", "BRAND_ROUTES_OK",
+     "the three steps can be left and resumed, and nothing takes effect before Save",
+     ("routes",)),
+    ("check_brand.py", "BRAND_UI_OK",
+     "every page that writes shows who is speaking, escaped, and Compose agrees with the server on every mix, under node",
+     ("ui",)),
+    ("check_brand.py", "BRAND_MCP_OK",
+     "the MCP writing guide says who each platform speaks for and is unchanged with no brand",
+     ("mcp",)),
+    ("check_brand.py", "BRAND_DOCS_OK",
+     "every brand section is registered here, the README covers it, and no real business is named",
+     ("docs",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
-             + CONNECT_ERROR_GATES + UX_GATES)
+             + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES)
 
 
 def _unpack(entry):

@@ -343,6 +343,7 @@ from outreach_rules import (
     context_missing, lead_score, lead_zones, offer_names, parse_utc, pretty_phone, send_window_check,
     utc_now as outreach_utc_now, with_first_text_footer,
 )
+import brand_profile
 import document_extractor
 from starter_prompts import grouped_starter_prompts
 import linkedin_client
@@ -2704,6 +2705,12 @@ def create_article():
 
     if not episode_url or not topic:
         return redirect(request.referrer or url_for('index'))
+    try:
+        brand = brand_profile.pick_brand(
+            brand_profile.parse_choice(request.form.get('brand')), use_default=True)
+    except brand_profile.BrandError as exc:
+        return render_template('article_error.html', error=str(exc), episode_url=episode_url,
+                               feed_id=None)
 
     episode = get_episode(episode_url)
     if not episode:
@@ -2729,6 +2736,7 @@ def create_article():
             style=style,
             extra_context=extra_context if extra_context else None,
             is_text_source=is_text_source,
+            brand=brand_profile.brand_context(brand),
         )
         # Save article to database
         article_id = add_article(
@@ -2736,6 +2744,7 @@ def create_article():
             topic=topic,
             style=style,
             content=article_content,
+            brand_id=brand_profile.stored_choice(brand),
         )
         return redirect(url_for('view_article', article_id=article_id))
     except Exception as exc:
@@ -2813,6 +2822,11 @@ def remove_article(article_id: int):
     return redirect(url_for('view_articles'))
 
 
+def _article_brand(article):
+    """The brand an article was written as; the default one when it never said."""
+    return brand_profile.pick_brand(article['brand_id'], use_default=True)
+
+
 @app.route('/article/<int:article_id>/social', methods=['POST'])
 def generate_article_social(article_id: int):
     """Generate social media promotional copy for an article and save to database."""
@@ -2831,6 +2845,19 @@ def generate_article_social(article_id: int):
     # Get optional extra context for the prompt
     extra_context = request.form.get('extra_context', '').strip() or None
     
+    # These posts go to each platform's default account. Written as this article's
+    # brand, they must not land on one that speaks for another.
+    brand = _article_brand(article)
+    others = {b['id']: b['name'] for b in database.list_brands(ready_only=True)
+              if brand and b['id'] != brand['id']}
+    for account in brand_profile.default_accounts(platforms):
+        if account['brand_id'] in others:
+            name = platform_name(account['platform'])
+            return {"error": f"{name} posts go to {account_label(account)}, which speaks for "
+                             f"{others[account['brand_id']]}, but this article is written as "
+                             f"{brand['name']}. Untick {name}, or make another {name} account the "
+                             "default on the Accounts page."}, 409
+
     try:
         social_copy = generate_social_copy(
             article_content=article['content'],
@@ -2838,6 +2865,7 @@ def generate_article_social(article_id: int):
             platforms=platforms,
             posts_per_platform=posts_per_platform,
             extra_context=extra_context,
+            brand=brand_profile.brand_context(brand),
         )
         
         # Save generated posts to database
@@ -3134,6 +3162,7 @@ def refine_article_with_ai(article_id: int):
             current_content=article['content'],
             user_feedback=feedback,
             article_topic=article['topic'],
+            brand=brand_profile.brand_context(_article_brand(article)),
         )
         
         # Optionally auto-save the refined content
@@ -3304,9 +3333,13 @@ def _accounts_payload():
     """The whole accounts picture: what is connectable, and what is connected."""
     grouped = _accounts_by_platform()
     platforms = []
+    state = _brand_state()
+    names = {b["id"]: b["name"] for b in state["brands"]}
+    brand_of = {a["id"]: names.get(a["brand_id"]) for a in state["accounts"]}
     for platform in social_publisher.PLATFORMS:
         accounts = grouped.get(platform, [])
         for summary in accounts:
+            summary['brand'] = brand_of.get(summary['id'])
             summary['needs_attention'] = _account_needs_attention(platform, summary)
             # Only the platforms with a configure screen can be fixed in place.
             # The link names the account, because those screens act on the
@@ -3326,6 +3359,7 @@ def _accounts_payload():
     return {
         'platforms': platforms,
         'total': sum(len(p['accounts']) for p in platforms),
+        'has_brands': bool(names),
     }
 
 
@@ -3536,6 +3570,305 @@ def accounts_disconnect(account_id: int):
         "remaining": count_social_accounts(platform),
     })
 
+
+# ── Brands: who each account speaks for ─────────────────────────────────────
+#
+# Three steps: a website (or a description), three questions, and a review. A
+# brand stays a draft until it is saved, and a draft writes nothing and moves no
+# account, so leaving half way costs nothing and picking up again is one click.
+# What a brand holds and how one is picked lives in brand_profile.py.
+
+_BRAND_REQUIRED = {"name": "Name", "summary": "What it does"}
+
+
+def _brand_state():
+    """Every ready brand, and which brand each connected account speaks for.
+
+    What "Write as" is drawn from, on every page that writes.
+    """
+    brands = [{"id": b["id"], "name": b["name"], "is_default": bool(b["is_default"])}
+              for b in database.list_brands(ready_only=True)]
+    known = {b["id"] for b in brands}
+    return {
+        "brands": brands,
+        "accounts": [{
+            "id": a["id"], "platform": a["platform"], "platform_name": platform_name(a["platform"]),
+            "label": account_label(a), "is_default": a["id"] == _default_account_for(a["platform"]),
+            "brand_id": a["brand_id"] if a["brand_id"] in known else None,
+        } for a in _account_lookup().values()],
+    }
+
+
+@app.context_processor
+def _inject_brand_state():
+    """Let any page draw "Write as". A function, so pages that do not ask pay nothing."""
+    return {"brand_state": _brand_state}
+
+
+def _brand_request(brand_id=None):
+    """``(brand, None)`` for a request from the Brand page, or ``(None, response)``.
+
+    These routes change data, so like the Inbox and Outreach ones they only
+    answer the page's own script, never a form posted from another site.
+    """
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return None, (jsonify({"error": "Use the Brand page for this"}), 400)
+    if brand_id is None:
+        return None, None
+    brand = database.get_brand(brand_id)
+    if not brand:
+        return None, (jsonify({"error": "That brand no longer exists. Reload the page."}), 404)
+    return brand, None
+
+
+def _looks_like(brand_name, account) -> bool:
+    """Whether an account's name says it belongs to a brand: "Acme Gym" and @acmegym."""
+    ours = re.sub(r'[^a-z0-9]', '', (brand_name or '').lower())
+    for text in (account['handle'], account['display_name'], account['label']):
+        theirs = re.sub(r'[^a-z0-9]', '', (text or '').lower())
+        if min(len(ours), len(theirs)) < 4:
+            continue
+        if ours in theirs or theirs in ours or len(os.path.commonprefix([ours, theirs])) > 8:
+            return True
+    return False
+
+
+def _brand_account_choices(brand, chosen=None) -> list:
+    """Every connected account for the "which accounts" ticks, with who it speaks for now.
+
+    ``chosen`` is what the owner ticked. Without it, the brand's own accounts are
+    ticked, and for a draft the free accounts that carry its name.
+    """
+    state = _brand_state()
+    names = {b["id"]: b["name"] for b in state["brands"]}
+    draft_name = brand["name"] or (brand["draft"].get("name") or "") or \
+        ((brand["draft"].get("site") or {}).get("name") or "")
+    choices = []
+    for view in state["accounts"]:
+        account = _account_lookup()[view["id"]]
+        if chosen is not None:
+            ticked = view["id"] in chosen
+        else:
+            ticked = view["brand_id"] == brand["id"] or (
+                brand["status"] != "ready" and not view["brand_id"]
+                and _looks_like(draft_name, account))
+        choices.append({**view, "ticked": ticked, "handle": account["handle"],
+                        "other_brand": names.get(view["brand_id"])
+                        if view["brand_id"] != brand["id"] else None})
+    return choices
+
+
+def _requested_account_ids() -> list:
+    """The connected accounts ticked on a Brand form."""
+    known = _account_lookup()
+    return [i for i in request.form.getlist('accounts', type=int) if i in known]
+
+
+@app.route('/brand')
+def brand_page():
+    """Every brand and the accounts that speak for it, or step 1 when there are none."""
+    brands = database.list_brands()
+    ready = [b for b in brands if b["status"] == "ready"]
+    state = _brand_state()
+    for brand in ready:
+        brand["accounts"] = [a for a in state["accounts"] if a["brand_id"] == brand["id"]]
+    outreach = None
+    if not any(b["draft"].get("from_outreach") for b in brands):
+        profile = get_outreach_profile()
+        fields = brand_profile.from_outreach(profile)
+        if fields:
+            outreach = {"name": fields["name"], "website": brand_profile.website_from_offers(profile)}
+    return render_template(
+        'brand.html', view='start' if not brands or request.args.get('new') else 'list',
+        brands=ready, drafts=[b for b in brands if b["status"] != "ready"],
+        unassigned=[a for a in state["accounts"] if not a["brand_id"]], outreach=outreach,
+        saved=next((b for b in ready if b["id"] == request.args.get('saved', type=int)), None),
+        limits=brand_profile.FIELD_LIMITS)
+
+
+@app.route('/brand/start', methods=['POST'])
+def brand_start():
+    """Step 1: read the website, or take the owner's description, and start a draft."""
+    _none, problem = _brand_request()
+    if problem:
+        return problem
+    website = brand_profile.tidy_address(request.form.get('website'))
+    limits = brand_profile.FIELD_LIMITS
+    description = brand_profile.tidy(request.form.get('description'), limits["summary"])
+    outreach = {}
+    if request.form.get('from_outreach'):
+        outreach = brand_profile.from_outreach(get_outreach_profile()) or {}
+    if not website and not description and not outreach:
+        return jsonify({"error": "Type the website's address, or describe the business.",
+                        "field": "website"}), 400
+
+    draft = {"website": website, "description": description, "outreach": outreach,
+             "from_outreach": bool(outreach), "note": "",
+             "name": brand_profile.tidy(request.form.get('name'), limits["name"])}
+    if website:
+        why = None
+        try:
+            draft["site"] = brand_profile.read_site(website, _fetch_safely, _assert_safe_url)
+            if draft["site"]["thin"]:
+                why = ("That website gave Insights almost no words to read, which happens when a site "
+                       "is built entirely in JavaScript.")
+        except brand_profile.SiteError as exc:
+            why = str(exc)
+        if why and not description and not outreach:
+            return jsonify({"error": why, "field": "website", "describe": True}), 422
+        draft["note"] = f"{why} Insights is using what you wrote instead." if why else ""
+    brand_id = database.create_brand(draft=draft)
+    return jsonify({"success": True, "redirect": url_for('brand_edit', brand_id=brand_id)})
+
+
+def _brand_suggestion(draft, account_ids) -> dict:
+    return brand_profile.suggest(draft, database.published_copy(account_ids)[:15])
+
+
+@app.route('/brand/<int:brand_id>')
+def brand_edit(brand_id):
+    """Step 2 or 3 of a draft, or a saved brand's profile."""
+    brand = database.get_brand(brand_id)
+    if not brand:
+        return redirect(url_for('brand_page'))
+    draft = brand["draft"]
+    shared = {"brand": brand, "limits": brand_profile.FIELD_LIMITS}
+    if brand["status"] == "ready":
+        return render_template(
+            'brand.html', view='review', fields=brand, sources=brand["sources"],
+            colors=brand["colors"], logo_url=brand["logo_url"],
+            accounts=_brand_account_choices(brand), told=brand_profile.brand_context(brand), **shared)
+    site = draft.get("site") or {}
+    if not draft.get("suggestion") or request.args.get('step') == 'questions':
+        answers = draft.get("answers") or {}
+        known = brand_profile.starting_fields(draft)
+        return render_template(
+            'brand.html', view='questions', site=site, note=draft.get("note"),
+            business=known.get("name", (site.get("name"),))[0],
+            audience=answers.get("audience", known.get("audience", ("",))[0]),
+            goal=answers.get("goal", ""), accounts=_brand_account_choices(brand, draft.get("accounts")),
+            **shared)
+    suggestion = draft["suggestion"]
+    return render_template(
+        'brand.html', view='review', fields=suggestion["fields"], sources=suggestion["sources"],
+        colors=site.get("colors") or [], logo_url=site.get("logo_url") or "",
+        accounts=_brand_account_choices(brand, draft.get("accounts")), told="", **shared)
+
+
+@app.route('/brand/<int:brand_id>/questions', methods=['POST'])
+def brand_questions(brand_id):
+    """Step 2: keep the three answers, then draft the profile from everything known.
+
+    The answers are kept before the model is asked, so a failure loses nothing.
+    With ``skip`` the model is not asked and the review opens with what is known.
+    """
+    brand, problem = _brand_request(brand_id)
+    if problem:
+        return problem
+    limits, draft = brand_profile.FIELD_LIMITS, brand["draft"]
+    draft["answers"] = {key: brand_profile.tidy(request.form.get(key), limits[key])
+                        for key in ("audience", "goal")}
+    draft["accounts"] = _requested_account_ids()
+    database.update_brand(brand_id, draft=draft)
+    try:
+        draft["suggestion"] = _brand_suggestion(draft, draft["accounts"])
+    except brand_profile.DraftError as exc:
+        if not request.form.get('skip'):
+            return jsonify({"error": f"{exc} Your answers are saved.", "can_skip": True}), 502
+        draft["suggestion"] = exc.partial
+    database.update_brand(brand_id, draft=draft)
+    return jsonify({"success": True, "redirect": url_for('brand_edit', brand_id=brand_id)})
+
+
+@app.route('/brand/<int:brand_id>/save', methods=['POST'])
+def brand_save(brand_id):
+    """Step 3: save the reviewed profile. From here on its accounts' drafts use it."""
+    brand, problem = _brand_request(brand_id)
+    if problem:
+        return problem
+    fields = {key: brand_profile.tidy(request.form.get(key), limit)
+              for key, limit in brand_profile.FIELD_LIMITS.items()}
+    fields["website"] = brand_profile.tidy_address(fields["website"])
+
+    def refuse(field, message):
+        return jsonify({"error": message, "field": field}), 400
+
+    for key, label in _BRAND_REQUIRED.items():
+        if not fields[key]:
+            return refuse(key, f"{label} cannot be empty: every draft starts from it.")
+    if any(b["id"] != brand_id and b["name"].lower() == fields["name"].lower()
+           for b in database.list_brands(ready_only=True)):
+        return refuse("name", "You already have a brand with this name. Give this one another.")
+    logo = (request.form.get('logo_url') or '').strip()
+    for key, address in (("website", fields["website"]), ("logo_url", logo)):
+        if address and not re.match(r'^https?://[^\s/]+', address, re.I):
+            return refuse(key, "That is not a web address. It starts with https://.")
+
+    # A field left as it was keeps saying where it came from; an edited one is the owner's.
+    offered = brand["draft"].get("suggestion") or {"fields": {}, "sources": {}}
+    sources = {}
+    for key, value in fields.items():
+        if value and value == offered["fields"].get(key):
+            source = offered["sources"].get(key)
+        elif value and value == brand[key]:
+            source = brand["sources"].get(key)
+        else:
+            source = {"from": "you"} if value else None
+        if source:
+            sources[key] = source
+    database.update_brand(
+        brand_id, **fields, logo_url=logo, sources=sources, status="ready",
+        colors=brand_profile.tidy_colors(request.form.getlist('colors')),
+        draft={"from_outreach": bool(brand["draft"].get("from_outreach"))})
+    database.set_brand_accounts(brand_id, _requested_account_ids())
+    return jsonify({"success": True, "redirect": url_for('brand_page', saved=brand_id)})
+
+
+@app.route('/brand/<int:brand_id>/reread', methods=['POST'])
+def brand_reread(brand_id):
+    """Read a saved brand's website and posts again and offer what changed. Saves no field."""
+    brand, problem = _brand_request(brand_id)
+    if problem:
+        return problem
+    website = brand_profile.tidy_address(request.form.get('website') or brand["website"])
+    try:
+        site = brand_profile.read_site(website, _fetch_safely, _assert_safe_url)
+    except brand_profile.SiteError as exc:
+        return jsonify({"error": str(exc), "field": "website"}), 422
+    # Who it talks to and what the posts are for are the owner's answers, so they stay.
+    reading = {"site": site, "name": brand["name"],
+               "answers": {"audience": brand["audience"], "goal": brand["goal"]}}
+    try:
+        suggestion = _brand_suggestion(
+            reading, [a["id"] for a in _account_lookup().values() if a["brand_id"] == brand_id])
+    except brand_profile.DraftError as exc:
+        return jsonify({"error": str(exc)}), 502
+    database.update_brand(brand_id, draft={**brand["draft"], "suggestion": suggestion})
+    fresh = {key: suggestion["fields"][key] for key in ("summary", "offers", "voice")
+             if suggestion["fields"][key]}
+    return jsonify({"success": True, "fields": fresh, "colors": site["colors"],
+                    "logo_url": site["logo_url"], "pages": len(site["pages"])})
+
+
+@app.route('/brand/<int:brand_id>/default', methods=['POST'])
+def brand_make_default(brand_id):
+    """Make this the brand that writes when no account decides, such as for an article."""
+    brand, problem = _brand_request(brand_id)
+    if problem:
+        return problem
+    if not database.set_default_brand(brand_id):
+        return jsonify({"error": "Finish this brand first."}), 400
+    return jsonify({"success": True, "message": f"Articles are now written as {brand['name']}."})
+
+
+@app.route('/brand/<int:brand_id>/delete', methods=['POST'])
+def brand_delete(brand_id):
+    """Delete a brand or a draft. Its accounts stay connected, speaking for no brand."""
+    _brand, problem = _brand_request(brand_id)
+    if problem:
+        return problem
+    database.delete_brand(brand_id)
+    return jsonify({"success": True})
 
 
 @app.route('/linkedin/status')
@@ -7096,6 +7429,10 @@ def compose_generate():
     # that copy is saved into, so picking two LinkedIn accounts costs no extra
     # generation and produces one card aimed at both.
     accounts_by_platform = _requested_accounts_by_platform(set(platforms))
+    try:
+        brand_text = brand_profile.brand_context(_brand_for_posts(platforms, accounts_by_platform))
+    except brand_profile.BrandError as exc:
+        return jsonify({"error": str(exc), "choose_brand": True}), 409
 
     posts_per_platform = max(1, min(posts_per_platform, 10))
     
@@ -7113,6 +7450,7 @@ def compose_generate():
                 use_local=use_local,
                 provider=ai_provider,
                 model=ai_model,
+                brand=brand_text,
             )
         elif source_type == 'url':
             if is_github_repo_url(content):
@@ -7139,6 +7477,7 @@ def compose_generate():
                     source_url=content,
                     provider=ai_provider,
                     model=ai_model,
+                    brand=brand_text,
                 )
                 source_data = {
                     "url": content,
@@ -7165,6 +7504,7 @@ def compose_generate():
                     use_local=use_local,
                     provider=ai_provider,
                     model=ai_model,
+                    brand=brand_text,
                 )
                 # New structure: {"posts": {...}, "source_data": {...}}
                 generated = result.get("posts", result)
@@ -7203,6 +7543,7 @@ def compose_generate():
                 use_local=use_local,
                 provider=ai_provider,
                 model=ai_model,
+                brand=brand_text,
             )
         elif source_type == 'file':
             upload = request.files.get('file')
@@ -7241,6 +7582,7 @@ def compose_generate():
                 use_local=use_local,
                 provider=ai_provider,
                 model=ai_model,
+                brand=brand_text,
             )
         elif source_type == 'image':
             import base64 as b64module
@@ -7307,6 +7649,7 @@ def compose_generate():
                 use_local=use_local,
                 provider=ai_provider,
                 model=ai_model,
+                brand=brand_text,
             )
 
             if first_image_bytes and not image_url:
@@ -7562,6 +7905,20 @@ def _save_post_for_accounts(account_ids, **kwargs):
         return [add_standalone_post(**kwargs)]
     return [add_standalone_post(account_id=account_id, **kwargs)
             for account_id in account_ids]
+
+
+def _brand_for_posts(platforms, accounts_by_platform):
+    """The brand that writes a set of posts, from the page's choice or their accounts.
+
+    A platform with no account picked goes to its default account, so that is the
+    one whose brand counts. Raises BrandError when the accounts belong to two.
+    """
+    lookup = _account_lookup()
+    accounts = [lookup.get(account_id)
+                for platform in platforms
+                for account_id in accounts_by_platform.get(platform) or [_default_account_for(platform)]]
+    return brand_profile.pick_brand(
+        brand_profile.parse_choice(request.form.get('brand')), accounts)
 
 
 def _requested_accounts_by_platform(platforms):
@@ -11357,6 +11714,10 @@ def compose_generate_from_source():
     # that copy is saved into, so picking two LinkedIn accounts costs no extra
     # generation and produces one card aimed at both.
     accounts_by_platform = _requested_accounts_by_platform(set(platforms))
+    try:
+        brand_text = brand_profile.brand_context(_brand_for_posts(platforms, accounts_by_platform))
+    except brand_profile.BrandError as exc:
+        return jsonify({"error": str(exc), "choose_brand": True}), 409
 
     posts_per_platform = max(1, min(posts_per_platform, 10))
     
@@ -11380,6 +11741,7 @@ def compose_generate_from_source():
             source_url=source['url'],
             provider=ai_provider,
             model=ai_model,
+            brand=brand_text,
         )
 
         update_url_source_last_used(source_id)
@@ -11784,7 +12146,24 @@ def _parse_brief_form(form) -> dict:
         'max_sources_per_run': max(1, form.get('max_sources_per_run', 5, type=int) or 5),
         'max_cost_usd': max(0.0, form.get('max_cost_usd', 0.5, type=float) or 0.5),
         'max_drafts_per_run': max(1, form.get('max_drafts_per_run', 30, type=int) or 30),
+        'brand_id': brand_profile.parse_choice(form.get('brand')),
     }
+
+
+def _read_brief_form():
+    """``(fields, None)`` from a posted brief, or ``(None, response)`` saying what is wrong.
+
+    A brief runs on its own, so a mix of brands has to be settled when it is
+    saved: there is nobody to ask when it runs.
+    """
+    try:
+        data = _parse_brief_form(request.form)
+        brand_profile.pick_for_brief(data, data['platforms'] or content_agent.DEFAULT_PLATFORMS)
+    except brand_profile.BrandError as exc:
+        return None, (jsonify({"error": str(exc), "choose_brand": True}), 409)
+    if not data['instructions']:
+        return None, (jsonify({"error": "Instructions (the prompt) are required"}), 400)
+    return data, None
 
 
 @app.route('/briefs')
@@ -11817,9 +12196,9 @@ def briefs_page():
 
 @app.route('/briefs/create', methods=['POST'])
 def brief_create():
-    data = _parse_brief_form(request.form)
-    if not data['instructions']:
-        return jsonify({"error": "Instructions (the prompt) are required"}), 400
+    data, problem = _read_brief_form()
+    if problem:
+        return problem
     brief_id = create_content_brief(**data)
     if data['cadence'] != 'manual':
         set_content_brief_schedule(brief_id, next_run_at=_compute_next_run_at(get_content_brief(brief_id)))
@@ -11832,7 +12211,9 @@ def brief_create():
 def brief_edit(brief_id):
     if not get_content_brief(brief_id):
         return jsonify({"error": "Brief not found"}), 404
-    data = _parse_brief_form(request.form)
+    data, problem = _read_brief_form()
+    if problem:
+        return problem
     update_content_brief(brief_id, **data)
     next_at = _compute_next_run_at(get_content_brief(brief_id)) if data['cadence'] != 'manual' else None
     set_content_brief_schedule(brief_id, next_run_at=next_at)

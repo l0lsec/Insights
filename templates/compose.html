@@ -1081,6 +1081,22 @@
             <input type="hidden" id="final-image-url" value="">
         </div>
         
+        <!-- Who is speaking: the ticked accounts decide, unless a brand is picked here -->
+        {% set who = brand_state() %}
+        {% from "partials/write_as.html" import write_as_options %}
+        <div class="mb-4 ai-only" id="write-as">
+            {% if who.brands %}
+            <label class="form-label fw-bold" for="brand-select">Write as</label>
+            <select class="form-select" id="brand-select" style="max-width: 26rem" aria-describedby="write-as-note">
+                {{ write_as_options(who, auto='Match the ticked accounts') }}
+            </select>
+            <div class="form-text" id="write-as-note" role="status"></div>
+            {% else %}
+            <p class="text-muted mb-0">Drafts do not know your business yet.
+                <a href="{{ url_for('brand_page') }}">Set up your brand</a> and each one starts from who you are and how you sound.</p>
+            {% endif %}
+        </div>
+
         <!-- Tone Selection -->
         <div class="mb-4 ai-only">
             <label class="form-label fw-bold mb-3">Tone & Style</label>
@@ -1858,6 +1874,7 @@ document.addEventListener('DOMContentLoaded', function() {
             checkbox.checked = !checkbox.checked;
             this.classList.toggle('selected', checkbox.checked);
             updateManualComposerCount();
+            updateWriteAs();
         });
     });
     
@@ -1869,8 +1886,12 @@ document.addEventListener('DOMContentLoaded', function() {
             checkbox.checked = !checkbox.checked;
             this.classList.toggle('btn-primary', checkbox.checked);
             this.classList.toggle('btn-outline-secondary', !checkbox.checked);
+            updateWriteAs();
         });
     });
+
+    document.getElementById('brand-select')?.addEventListener('change', updateWriteAs);
+    updateWriteAs();
 
     // Tone option toggle
     document.querySelectorAll('.tone-option').forEach(option => {
@@ -1881,6 +1902,57 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 });
+
+// Every brand, and which one each connected account speaks for.
+const WHO = {{ brand_state()|tojson }};
+
+// Who writes a set of posts, decided the way the server decides it
+// (brand_profile.pick_brand): a pick under "Write as" wins; otherwise the
+// accounts do, where a platform with none ticked means its default account, an
+// account with no brand has no say, and two brands is a question for the owner.
+// Returns {brand, clash, words}: clash means nothing can be written yet.
+function whoIsSpeaking(who, platforms, targets, choice) {
+    const picked = targets.map(t => Number(t.split(':')[1]));
+    const accounts = platforms.flatMap(platform => {
+        const mine = who.accounts.filter(a => a.platform === platform);
+        const ticked = mine.filter(a => picked.includes(a.id));
+        return ticked.length ? ticked : mine.filter(a => a.is_default);
+    });
+    const place = a => `${a.platform_name} (${a.label})`;
+    const places = (brand) => accounts.filter(a => a.brand_id === brand.id).map(place).join(', ');
+    const theirs = who.brands.filter(b => accounts.some(a => a.brand_id === b.id));
+    if (choice === '0') return { brand: null, clash: false, words: 'These will be written with no brand.' };
+    if (choice) {
+        const brand = who.brands.find(b => String(b.id) === choice);
+        const others = theirs.filter(b => b !== brand);
+        return { brand, clash: false, words: others.length
+            ? `These will be written as ${brand.name} everywhere, including ${others.map(b => `${places(b)}, which speaks for ${b.name}`).join(' and ')}.`
+            : `These will be written as ${brand.name}.` };
+    }
+    if (theirs.length > 1) {
+        return { brand: null, clash: true, words:
+            `The ticked accounts speak for ${theirs.map(b => `${b.name} on ${places(b)}`).join(' and ')}. Choose who is speaking, or untick one.` };
+    }
+    if (theirs.length) return { brand: theirs[0], clash: false, words: `These will be written as ${theirs[0].name}.` };
+    return { brand: null, clash: false, words: accounts.length
+        ? 'The ticked accounts speak for no brand yet, so these will be written without one.' : '' };
+}
+
+function currentSpeaker() {
+    const select = document.getElementById('brand-select');
+    if (!select) return null;
+    const platforms = Array.from(document.querySelectorAll('#platform-checkboxes input:checked')).map(cb => cb.value);
+    return whoIsSpeaking(WHO, platforms, selectedAccountTargets(), select.value);
+}
+
+function updateWriteAs() {
+    const speaker = currentSpeaker();
+    if (!speaker) return;
+    Insights.fieldError(document.getElementById('brand-select'), '');
+    const note = document.getElementById('write-as-note');
+    note.textContent = speaker.words;
+    note.classList.toggle('text-warning-emphasis', speaker.clash);
+}
 
 // The ticked accounts, as "platform:account_id" strings, limited to platforms
 // that are themselves ticked. A platform with no account ticked sends nothing,
@@ -2920,6 +2992,12 @@ function generatePosts() {
         return;
     }
     
+    const brandSelect = document.getElementById('brand-select');
+    if (currentSpeaker()?.clash) {
+        Insights.fieldError(brandSelect, 'Choose who is speaking: these accounts belong to two brands.', { focus: true });
+        return;
+    }
+
     const tone = document.querySelector('.tone-option.selected input').value;
     const postsPerPlatform = parseInt(document.getElementById('posts-per-platform').value) || 1;
     const extraContext = document.getElementById('extra-context').value.trim();
@@ -2932,6 +3010,7 @@ function generatePosts() {
     const formData = new FormData();
     formData.append('tone', tone);
     formData.append('posts_per_platform', postsPerPlatform);
+    if (brandSelect) formData.append('brand', brandSelect.value);
     if (extraContext) formData.append('extra_context', extraContext);
     platforms.forEach(p => formData.append('platforms', p));
     // Targets say which accounts each ticked platform writes to. Sending none
@@ -2996,6 +3075,8 @@ function generatePosts() {
                 showToast('Posts generated and saved! Refreshing...', 'success');
                 setTimeout(() => location.reload(), 1000);
             }
+        } else if (data.choose_brand && brandSelect) {
+            Insights.fieldError(brandSelect, data.error, { focus: true });
         } else {
             Insights.toast(Insights.explain({ error: data.error }, 'Could not generate posts.'), 'error');
         }

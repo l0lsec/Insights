@@ -141,6 +141,18 @@
             </div>
           </div>
 
+          {% set who = brand_state() %}
+          {% if who.brands %}
+          {% from "partials/write_as.html" import write_as_options %}
+          <div class="mb-3">
+            <label class="form-label" for="f-brand">Write as</label>
+            <select class="form-select" name="brand" id="f-brand">
+              {{ write_as_options(who, auto='Match the accounts it posts to') }}
+            </select>
+            <div class="form-text">Posts go to each platform's default account. If those speak for two brands, choose one here.</div>
+          </div>
+          {% endif %}
+
           <div class="row g-3 mb-3" id="article-opts">
             <div class="col-md-6">
               <label class="form-label">Articles per run</label>
@@ -267,7 +279,27 @@ const BRIEFS = {{ briefs|tojson }};
 const CREATE_URL = "{{ url_for('brief_create') }}";
 let briefModal, runsModal;
 
+// Saved by script rather than by leaving the page, so a refusal keeps the form
+// open with everything that was typed.
+function saveBrief(event) {
+    event.preventDefault();
+    const form = document.getElementById('briefForm');
+    const writeAs = document.getElementById('f-brand');
+    if (writeAs) Insights.fieldError(writeAs, '');
+    Insights.busy(form.querySelector('[type="submit"]'), fetch(form.action, {
+        method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) { window.location.reload(); return; }
+        if (data.choose_brand && writeAs) Insights.fieldError(writeAs, data.error, { focus: true });
+        else Insights.toast(Insights.explain(data.error ? data : res, 'Could not save the brief.'), 'error');
+    }).catch((error) => {
+        Insights.toast(Insights.explain(error, 'Could not save the brief.'), 'error');
+    }), { label: 'Saving…' });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('briefForm').addEventListener('submit', saveBrief);
     briefModal = new bootstrap.Modal(document.getElementById('briefModal'));
     runsModal = new bootstrap.Modal(document.getElementById('runsModal'));
 });
@@ -312,6 +344,8 @@ function editBrief(id) {
     document.getElementById('f-instructions').value = b.instructions || '';
     document.getElementById('f-content_type').value = b.content_type || 'posts';
     document.getElementById('f-tone').value = b.tone || 'professional';
+    const writeAs = document.getElementById('f-brand');
+    if (writeAs) writeAs.value = b.brand_id === null ? '' : String(b.brand_id);
     document.getElementById('f-ppp').value = b.posts_per_platform || 3;
     document.getElementById('f-article_count').value = b.article_count || 0;
     document.getElementById('f-article_style').value = b.article_style || 'blog';

@@ -839,6 +839,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _migrate_tokens_to_accounts(conn)
         _init_outreach_tables(conn)
         _init_inbox_tables(conn)
+        _init_brand_tables(conn)
         conn.commit()
 
 
@@ -1430,21 +1431,23 @@ def add_article(
     brief_id: Optional[int] = None,
     brief_run_id: Optional[int] = None,
     source_type: Optional[str] = None,
+    brand_id: Optional[int] = None,
 ) -> int:
     """Save a generated article and return its id.
 
     ``episode_id`` may be ``None`` for agent-generated articles that are not
     tied to a podcast/RSS episode. ``brief_id``/``brief_run_id``/``source_type``
-    tag drafts produced by the content agent.
+    tag drafts produced by the content agent. ``brand_id`` is the brand it was
+    written as (see BRAND_NONE below), so its promo posts and edits stay in it.
     """
     created_at = datetime.utcnow().isoformat(timespec="seconds")
     with sqlite3.connect(db_path) as conn:
         cur = conn.execute(
             """
-            INSERT INTO articles (episode_id, topic, style, content, created_at, brief_id, brief_run_id, source_type)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO articles (episode_id, topic, style, content, created_at, brief_id, brief_run_id, source_type, brand_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (episode_id, topic, style, content, created_at, brief_id, brief_run_id, source_type),
+            (episode_id, topic, style, content, created_at, brief_id, brief_run_id, source_type, brand_id),
         )
         conn.commit()
         return cur.lastrowid
@@ -2094,6 +2097,11 @@ def _merge_placeholder(conn: sqlite3.Connection, platform: str,
             f"UPDATE {tbl} SET account_id = ? WHERE account_id = ?",
             (survivor_id, source_id),
         )
+    conn.execute(
+        "UPDATE social_accounts SET brand_id = "
+        "(SELECT brand_id FROM social_accounts WHERE id = ?) WHERE id = ? AND brand_id IS NULL",
+        (source_id, survivor_id),
+    )
     conn.execute("DELETE FROM social_accounts WHERE id = ?", (source_id,))
     has_default = conn.execute(
         "SELECT 1 FROM social_accounts "
@@ -5353,7 +5361,7 @@ _BRIEF_UPDATABLE = {
     "use_saved_sources", "cadence", "run_time", "run_days", "next_run_at",
     "enabled", "auto_queue", "review_window_hours", "max_sources_per_run",
     "max_cost_usd", "max_drafts_per_run", "last_run_at", "last_run_status",
-    "user_id",
+    "user_id", "brand_id",
 }
 
 
@@ -5391,6 +5399,7 @@ def create_content_brief(
     max_cost_usd: float = 0.5,
     max_drafts_per_run: int = 30,
     user_id: Optional[int] = None,
+    brand_id: Optional[int] = None,
     db_path: str = DB_PATH,
 ) -> int:
     """Create a content brief and return its id.
@@ -5409,8 +5418,8 @@ def create_content_brief(
                 must_include_keywords, audience_persona, use_web_search,
                 use_saved_sources, cadence, run_time, run_days, next_run_at,
                 enabled, auto_queue, review_window_hours, max_sources_per_run,
-                max_cost_usd, max_drafts_per_run, created_at, updated_at, user_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                max_cost_usd, max_drafts_per_run, created_at, updated_at, user_id, brand_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name, instructions, content_type,
@@ -5423,7 +5432,7 @@ def create_content_brief(
                 json.dumps(list(run_days or [])), next_run_at,
                 1 if enabled else 0, 1 if auto_queue else 0, review_window_hours,
                 max_sources_per_run, max_cost_usd, max_drafts_per_run,
-                now, now, user_id,
+                now, now, user_id, brand_id,
             ),
         )
         conn.commit()
@@ -8046,3 +8055,192 @@ def discard_unsent_draft(message_id: int, db_path: str = DB_PATH) -> bool:
                            "AND direction = 'out'", (message_id,))
         conn.commit()
         return cur.rowcount > 0
+
+
+# --- Brands: who each account speaks for ---
+#
+# One row per business the owner posts as. A connected account names its brand
+# in social_accounts.brand_id, and the accounts a post is aimed at decide which
+# brand writes it. An article or a brief has no account of its own, so it can
+# carry a choice: NULL means "not chosen" (the accounts or the default brand
+# decide), BRAND_NONE means "no brand, on purpose", anything else is a brand id.
+#
+# A brand is a draft until the owner has read and saved it. Drafts never write.
+
+BRAND_NONE = 0
+
+BRAND_TEXT_FIELDS = ("name", "website", "summary", "audience", "goal", "offers", "voice", "avoid")
+_BRAND_JSON = {"colors": list, "sources": dict, "draft": dict}
+_BRAND_UPDATABLE = set(BRAND_TEXT_FIELDS) | set(_BRAND_JSON) | {"logo_url", "status"}
+
+
+def _init_brand_tables(conn) -> None:
+    """Create the brands table and the columns that point at it. Safe to repeat."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS brands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT,
+            website TEXT,
+            summary TEXT,
+            audience TEXT,
+            goal TEXT,
+            offers TEXT,
+            voice TEXT,
+            avoid TEXT,
+            colors TEXT,
+            logo_url TEXT,
+            status TEXT NOT NULL DEFAULT 'draft',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            sources TEXT,
+            draft TEXT,
+            created_at TEXT,
+            updated_at TEXT
+        )
+        """
+    )
+    for table in ("social_accounts", "articles", "content_briefs"):
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        if columns and "brand_id" not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN brand_id INTEGER")
+
+
+def _brand_dict(row) -> Optional[dict]:
+    if row is None:
+        return None
+    brand = dict(row)
+    for key in BRAND_TEXT_FIELDS + ("logo_url",):
+        brand[key] = brand.get(key) or ""
+    for key, kind in _BRAND_JSON.items():
+        value = _json_or(brand.get(key), None)
+        brand[key] = value if isinstance(value, kind) else kind()
+    return brand
+
+
+def create_brand(db_path: str = DB_PATH, **fields) -> int:
+    """Start a brand as a draft and return its id."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    with sqlite3.connect(db_path) as conn:
+        brand_id = conn.execute(
+            "INSERT INTO brands (created_at, updated_at) VALUES (?, ?)", (now, now)).lastrowid
+        conn.commit()
+    update_brand(brand_id, db_path=db_path, **fields)
+    return brand_id
+
+
+def update_brand(brand_id: int, db_path: str = DB_PATH, **fields) -> bool:
+    """Write the given columns of a brand. Unknown keys are ignored. False if the id is unknown."""
+    sets, params = [], []
+    for key, value in fields.items():
+        if key not in _BRAND_UPDATABLE:
+            continue
+        sets.append(f"{key} = ?")
+        params.append(json.dumps(value) if key in _BRAND_JSON else value)
+    sets.append("updated_at = ?")
+    params += [datetime.utcnow().isoformat(timespec="seconds"), brand_id]
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(f"UPDATE brands SET {', '.join(sets)} WHERE id = ?", params)
+        # The first brand to be ready is the default: with one brand there is
+        # nothing to choose, and with none ready there is nothing to point at.
+        conn.execute(
+            "UPDATE brands SET is_default = 1 WHERE id = (SELECT MIN(id) FROM brands "
+            "WHERE status = 'ready') AND NOT EXISTS "
+            "(SELECT 1 FROM brands WHERE is_default = 1 AND status = 'ready')")
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def get_brand(brand_id, db_path: str = DB_PATH) -> Optional[dict]:
+    """One brand by id, or None."""
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return _brand_dict(conn.execute(
+            "SELECT * FROM brands WHERE id = ?", (brand_id,)).fetchone())
+
+
+def list_brands(ready_only: bool = False, db_path: str = DB_PATH) -> List[dict]:
+    """Every brand, the default first, then oldest first."""
+    sql = "SELECT * FROM brands"
+    if ready_only:
+        sql += " WHERE status = 'ready'"
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [_brand_dict(row) for row in conn.execute(sql + " ORDER BY is_default DESC, id")]
+
+
+def get_default_brand(db_path: str = DB_PATH) -> Optional[dict]:
+    """The brand that writes when no account decides, or None before one is ready."""
+    ready = list_brands(ready_only=True, db_path=db_path)
+    return ready[0] if ready else None
+
+
+def set_default_brand(brand_id: int, db_path: str = DB_PATH) -> bool:
+    """Make a ready brand the default. False if there is no such ready brand."""
+    with sqlite3.connect(db_path) as conn:
+        if not conn.execute("SELECT 1 FROM brands WHERE id = ? AND status = 'ready'",
+                            (brand_id,)).fetchone():
+            return False
+        conn.execute("UPDATE brands SET is_default = (id = ?)", (brand_id,))
+        conn.commit()
+        return True
+
+
+def set_brand_accounts(brand_id: int, account_ids, db_path: str = DB_PATH) -> None:
+    """Make exactly these accounts speak for a brand.
+
+    An account speaks for one brand, so one that spoke for another moves here,
+    and one of this brand's that is not named stops speaking for it.
+    """
+    ids = [int(i) for i in account_ids]
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE social_accounts SET brand_id = NULL WHERE brand_id = ?", (brand_id,))
+        conn.executemany("UPDATE social_accounts SET brand_id = ? WHERE id = ?",
+                         [(brand_id, i) for i in ids])
+        conn.commit()
+
+
+def delete_brand(brand_id: int, db_path: str = DB_PATH) -> bool:
+    """Delete a brand. Its accounts, articles and briefs stay, with no brand chosen."""
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM brands WHERE id = ?", (brand_id,))
+        for table in ("social_accounts", "articles", "content_briefs"):
+            conn.execute(f"UPDATE {table} SET brand_id = NULL WHERE brand_id = ?", (brand_id,))
+        conn.execute(
+            "UPDATE brands SET is_default = 1 WHERE id = (SELECT MIN(id) FROM brands "
+            "WHERE status = 'ready') AND NOT EXISTS "
+            "(SELECT 1 FROM brands WHERE is_default = 1 AND status = 'ready')")
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def published_copy(account_ids, per_platform: int = 5, db_path: str = DB_PATH) -> List[dict]:
+    """The latest posts these accounts published, newest first, each piece of copy once.
+
+    The owner's own published words are the best sample of how they sound. The
+    same copy sent to several platforms counts once.
+    """
+    ids = [int(i) for i in account_ids]
+    if not ids:
+        return []
+    marks = ", ".join("?" for _ in ids)
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"""
+            SELECT s.platform, COALESCE(p.content, a.content) AS content,
+                   COALESCE(s.posted_at, s.scheduled_for) AS posted_at
+            FROM scheduled_posts s
+            LEFT JOIN standalone_posts p ON p.id = s.standalone_post_id
+            LEFT JOIN social_posts a ON a.id = s.social_post_id
+            WHERE s.status = 'posted' AND s.account_id IN ({marks})
+            ORDER BY posted_at DESC LIMIT 200
+            """, ids).fetchall()
+    found, seen, counts = [], set(), {}
+    for row in rows:
+        text = (row["content"] or "").strip()
+        if not text or text in seen or counts.get(row["platform"], 0) >= per_platform:
+            continue
+        seen.add(text)
+        counts[row["platform"]] = counts.get(row["platform"], 0) + 1
+        found.append(dict(row, content=text))
+    return found

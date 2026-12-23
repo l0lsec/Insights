@@ -26,6 +26,7 @@ import logging
 from datetime import datetime
 from urllib.parse import urlsplit
 
+import brand_profile
 import database
 import insights
 import research_engine
@@ -259,6 +260,10 @@ def run_brief(brief_id: int, *, trigger: str = "manual", run_id: int | None = No
         want_articles = content_type in ("articles", "both")
         instructions = brief.get("instructions") or ""
         creative = _creative_context(brief)
+        # Settled before any research is paid for. Two brands and no choice ends
+        # the run saying so: posting as the wrong business is worse than not writing.
+        brand = brand_profile.pick_for_brief(brief, platforms)
+        brand_text = brand_profile.brand_context(brand)
         research_attempted = bool(brief.get("use_web_search") or brief.get("use_saved_sources"))
 
         # ── Research ─────────────────────────────────────────────────────
@@ -299,6 +304,7 @@ def run_brief(brief_id: int, *, trigger: str = "manual", run_id: int | None = No
                         text=item.text, platforms=platforms, tone=tone,
                         topic=item.title, posts_per_platform=ppp,
                         extra_context=ctx, source_url=item.url,
+                        brand=brand_text,
                     )
                 except Exception as exc:
                     logger.exception("post generation failed for %s", item.url)
@@ -320,6 +326,7 @@ def run_brief(brief_id: int, *, trigger: str = "manual", run_id: int | None = No
                 generated = insights.generate_posts_from_prompt(
                     prompt=instructions, platforms=platforms, tone=tone,
                     posts_per_platform=ppp, extra_context=creative or None,
+                    brand=brand_text,
                 )
                 post_ids.extend(_persist_posts(
                     generated, platforms, source_label=brief["name"],
@@ -350,6 +357,7 @@ def run_brief(brief_id: int, *, trigger: str = "manual", run_id: int | None = No
                         episode_title=item.title,
                         style=brief.get("article_style") or "blog",
                         extra_context=ctx, is_text_source=True,
+                        brand=brand_text,
                     )
                 except Exception as exc:
                     logger.exception("article generation failed for %s", item.url)
@@ -362,6 +370,7 @@ def run_brief(brief_id: int, *, trigger: str = "manual", run_id: int | None = No
                     None, (instructions[:200] or item.title),
                     brief.get("article_style") or "blog", content,
                     brief_id=brief_id, brief_run_id=run_id, source_type="agent",
+                    brand_id=brand_profile.stored_choice(brand),
                 )
                 article_ids.append(aid)
                 sources_used += 1

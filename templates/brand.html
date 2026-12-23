@@ -1,0 +1,444 @@
+{% extends "base.html" %}
+{% block title %}Brand | Insights{% endblock %}
+{% block header %}{% if view == 'list' %}Brand{% elif view == 'review' and brand.status == 'ready' %}{{ brand.name }}{% else %}Set up your brand{% endif %}{% endblock %}
+{% block subtitle %}
+<p class="page-subtitle">
+    {% if view == 'list' %}Who you are, who you talk to and how you sound. Every draft starts from it.
+    {% elif view == 'review' and brand.status == 'ready' %}What every draft for this brand starts from.
+    {% else %}Three short steps, so every draft already knows who is speaking.{% endif %}
+</p>
+{% endblock %}
+{% block page_actions %}
+{% if view == 'list' %}<a class="btn btn-outline-primary" href="{{ url_for('brand_page', new=1) }}">Add another brand</a>
+{% elif view == 'review' and brand.status == 'ready' %}<a class="btn btn-outline-secondary" href="{{ url_for('brand_page') }}">All brands</a>{% endif %}
+{% endblock %}
+
+{# One page, four views: the list, and the three steps (start, questions, review).
+   The review is also how a saved brand is edited. A brand is a draft until Save. #}
+
+{% macro steps(now) %}
+<ol class="brand-steps" aria-label="Progress">
+    {% for label in ['Your website', 'Three questions', 'Review'] %}
+    <li class="{% if loop.index < now %}is-done{% elif loop.index == now %}is-now{% endif %}"{% if loop.index == now %} aria-current="step"{% endif %}>
+        <span class="brand-step-mark" aria-hidden="true">{% if loop.index < now %}✓{% else %}{{ loop.index }}{% endif %}</span>
+        {{ label }}{% if loop.index < now %}<span class="visually-hidden"> (done)</span>{% endif %}
+    </li>
+    {% endfor %}
+</ol>
+{% endmacro %}
+
+{% macro came_from(key) %}
+{% set source = sources.get(key) %}
+{% if source %}
+<div class="brand-source" data-source-for="{{ key }}">
+    {% if source.from == 'website' %}From your website{% if source.pages %}:
+        {% for page in source.pages %}<a href="{{ page.url }}" target="_blank" rel="noopener noreferrer">{{ page.title or page.url }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+    {% elif source.from == 'posts' %}From your last {{ source.count }} published post{{ '' if source.count == 1 else 's' }}
+    {% elif source.from == 'outreach' %}From what you wrote in Outreach
+    {% elif source.from == 'outreach_posts' %}From what you wrote in Outreach and your last {{ source.count }} published post{{ '' if source.count == 1 else 's' }}
+    {% else %}In your words{% endif %}
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro field(key, label, hint, rows=0, required=false) %}
+<div class="mb-4">
+    <label class="form-label fw-bold" for="f-{{ key }}">{{ label }}{% if not required %} <span class="text-muted fw-normal">(optional)</span>{% endif %}</label>
+    {% if rows %}
+    <textarea class="form-control" id="f-{{ key }}" name="{{ key }}" rows="{{ rows }}" maxlength="{{ limits[key] }}"
+              aria-describedby="h-{{ key }}">{{ fields[key] }}</textarea>
+    {% else %}
+    <input type="text" class="form-control" id="f-{{ key }}" name="{{ key }}" maxlength="{{ limits[key] }}"
+           value="{{ fields[key] }}" aria-describedby="h-{{ key }}">
+    {% endif %}
+    <div class="form-text" id="h-{{ key }}">{{ hint }}</div>
+    {{ came_from(key) }}
+</div>
+{% endmacro %}
+
+{% macro account_ticks() %}
+{% if accounts %}
+<div class="brand-accounts">
+    {% for a in accounts %}
+    <label class="brand-account">
+        <input type="checkbox" class="form-check-input" name="accounts" value="{{ a.id }}"{% if a.ticked %} checked{% endif %}>
+        <span><strong>{{ a.platform_name }}</strong> {{ a.label }}{% if a.handle and a.handle != a.label %} <span class="text-muted">{{ a.handle }}</span>{% endif %}
+            {% if a.other_brand %}<span class="brand-moves">Speaks for {{ a.other_brand }} now. Tick it to move it here when you save.</span>{% endif %}</span>
+    </label>
+    {% endfor %}
+</div>
+{% else %}
+<p class="text-muted mb-0">No account is connected yet. You can finish now and tick them here after you
+    <a href="{{ url_for('accounts_page') }}">connect one</a>.</p>
+{% endif %}
+{% endmacro %}
+
+{% block content %}
+<style>
+    .brand-steps { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; list-style: none; padding: 0; margin: 0 0 1.25rem; color: var(--muted); }
+    .brand-steps li { display: flex; align-items: center; gap: .5rem; }
+    .brand-steps .is-now { color: var(--text); font-weight: 600; }
+    .brand-steps .is-done { color: var(--ok); }
+    .brand-step-mark { width: 1.75rem; height: 1.75rem; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line-strong); font-size: .85rem; }
+    .brand-steps .is-now .brand-step-mark { background: var(--brand-500); border-color: var(--brand-500); color: var(--surface); }
+    .brand-steps .is-done .brand-step-mark { border-color: currentColor; }
+    .brand-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; margin-bottom: 1.25rem; max-width: 46rem; }
+    .brand-source { font-size: .82rem; color: var(--muted); margin-top: .25rem; overflow-wrap: anywhere; }
+    .brand-accounts { display: grid; gap: .25rem; }
+    .brand-account { display: flex; gap: .6rem; align-items: flex-start; padding: .5rem 0; min-height: var(--target-min); cursor: pointer; }
+    .brand-account .form-check-input { flex: 0 0 auto; margin-top: .2rem; }
+    .brand-moves { display: block; font-size: .82rem; color: var(--warn); }
+    .brand-logo { width: 48px; height: 48px; object-fit: contain; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); flex: 0 0 auto; }
+    .brand-swatch { display: inline-block; width: 1.25rem; height: 1.25rem; border-radius: 50%; border: 1px solid var(--line-strong); vertical-align: middle; }
+    .brand-colors { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+    .brand-color { display: flex; align-items: center; gap: .25rem; }
+    .brand-color input { width: 3.5rem; min-height: var(--target-min); }
+    .brand-told { white-space: pre-wrap; font-size: .85rem; background: var(--canvas); border-radius: var(--radius); padding: 1rem; margin: .75rem 0 0; overflow-wrap: anywhere; }
+</style>
+
+{# ───────────────────────────── Step 1 ───────────────────────────── #}
+{% if view == 'start' %}
+{{ steps(1) }}
+<form class="brand-card" id="start-form" novalidate>
+    <div class="mb-3">
+        <label class="form-label fw-bold" for="f-website">Your website</label>
+        <input type="text" inputmode="url" autocapitalize="none" autocomplete="url" spellcheck="false"
+               class="form-control form-control-lg" id="f-website" name="website" maxlength="{{ limits.website }}"
+               placeholder="yourbusiness.com" value="{{ outreach.website if outreach else '' }}" aria-describedby="h-website">
+        <div class="form-text" id="h-website">Insights reads the home page and up to five more pages on the same site. It changes nothing there and posts nothing.</div>
+    </div>
+    {% if outreach %}
+    <label class="brand-account mb-2">
+        <input type="checkbox" class="form-check-input" name="from_outreach" value="1" checked>
+        <span>Use what I already wrote in Outreach about <strong>{{ outreach.name }}</strong></span>
+    </label>
+    {% endif %}
+    <details id="describe" class="mb-3">
+        <summary>No website? Describe the business instead</summary>
+        <div class="mt-3 mb-3">
+            <label class="form-label" for="f-name">Business name</label>
+            <input type="text" class="form-control" id="f-name" name="name" maxlength="{{ limits.name }}">
+        </div>
+        <label class="form-label" for="f-description">What it does, and for whom</label>
+        <textarea class="form-control" id="f-description" name="description" rows="4" maxlength="{{ limits.summary }}"
+                  placeholder="Two or three plain sentences are enough."></textarea>
+    </details>
+    <button type="submit" class="btn btn-primary btn-lg" id="start-btn">Continue</button>
+    {% if brands or drafts %}<a class="btn btn-link" href="{{ url_for('brand_page') }}">Cancel</a>{% endif %}
+    <div class="form-text mt-2" id="wait" role="status"></div>
+</form>
+
+{# ───────────────────────────── Step 2 ───────────────────────────── #}
+{% elif view == 'questions' %}
+{{ steps(2) }}
+{% if note %}<div class="alert alert-warning" style="max-width: 46rem">{{ note }}</div>{% endif %}
+<form class="brand-card" id="questions-form" novalidate>
+    {% if site.pages and not site.thin %}
+    <p class="text-muted" id="read-pages">Read {{ site.pages|length }} page{{ '' if site.pages|length == 1 else 's' }}{% if business %} about <strong>{{ business }}</strong>{% endif %}:
+        {% for page in site.pages %}{{ page.title or page.url }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+    {% endif %}
+    <div class="mb-4">
+        <label class="form-label fw-bold" for="f-audience">Who are you talking to?</label>
+        <textarea class="form-control" id="f-audience" name="audience" rows="3" maxlength="{{ limits.audience }}"
+                  placeholder="Who they are and what they are stuck on.">{{ audience }}</textarea>
+        {% if site.pages %}<div class="form-text">Leave it empty and Insights works it out from your website.</div>{% endif %}
+    </div>
+    <div class="mb-4">
+        <label class="form-label fw-bold" for="f-goal">Why do you post?</label>
+        <textarea class="form-control" id="f-goal" name="goal" rows="2" maxlength="{{ limits.goal }}"
+                  placeholder="What should a reader do after seeing your posts?">{{ goal }}</textarea>
+        <div class="d-flex flex-wrap gap-2 mt-2" role="group" aria-label="Common reasons">
+            {% for reason in ['Get people to book a call', 'Sell a product', 'Grow an audience', 'Teach and build trust'] %}
+            <button type="button" class="btn btn-outline-secondary reason-btn">{{ reason }}</button>
+            {% endfor %}
+        </div>
+    </div>
+    <fieldset class="mb-4">
+        <legend class="form-label fw-bold fs-6">Where does this brand post?</legend>
+        <div class="form-text mt-0 mb-1">Insights learns how you sound from what these accounts already published.</div>
+        {{ account_ticks() }}
+    </fieldset>
+    <button type="submit" class="btn btn-primary btn-lg" id="questions-btn">Write my profile</button>
+    <a class="btn btn-link" href="{{ url_for('brand_page') }}">Finish later</a>
+    <div class="form-text mt-2" id="wait" role="status"></div>
+</form>
+
+{# ─────────────────────── Step 3, and editing ────────────────────── #}
+{% elif view == 'review' %}
+{% if brand.status != 'ready' %}
+{{ steps(3) }}
+<p class="text-muted">Check each answer and fix what is off. Nothing uses this until you save it.
+    <a href="{{ url_for('brand_edit', brand_id=brand.id, step='questions') }}">Change my answers</a></p>
+{% endif %}
+<form id="review-form" novalidate>
+    <div class="brand-card">
+        {{ field('name', 'Name', 'What your readers call you.', required=true) }}
+        {{ field('summary', 'What it does', 'Two to four plain sentences.', rows=4, required=true) }}
+        {{ field('audience', 'Who it talks to', 'Who they are and what they are stuck on.', rows=3) }}
+        {{ field('goal', 'What its posts are for', 'What a reader should do next.', rows=2) }}
+        {{ field('offers', 'Offers and links', 'One per line, with its link. Drafts use only these, and only when one fits.', rows=4) }}
+        {{ field('voice', 'How it sounds', 'Sentence length, mood, words you like, how you open and close.', rows=5) }}
+        {{ field('avoid', 'Never say or do', 'Words, claims or topics to stay away from.', rows=2) }}
+    </div>
+    <div class="brand-card">
+        <h2 class="h5">Look</h2>
+        {{ field('website', 'Website', 'Where the name, colors and logo came from.') }}
+        <div class="mb-4">
+            <span class="form-label fw-bold d-block">Colors <span class="text-muted fw-normal">(up to three)</span></span>
+            <div class="brand-colors" id="colors"></div>
+            <button type="button" class="btn btn-outline-secondary mt-2" id="add-color">Add a color</button>
+        </div>
+        <label class="form-label fw-bold" for="f-logo_url">Logo address <span class="text-muted fw-normal">(optional)</span></label>
+        <div class="d-flex gap-3 align-items-center">
+            <img src="{{ logo_url }}" alt="Your logo" class="brand-logo" id="logo-preview" referrerpolicy="no-referrer"{% if not logo_url %} hidden{% endif %}>
+            <input type="text" inputmode="url" class="form-control" id="f-logo_url" name="logo_url" value="{{ logo_url }}">
+        </div>
+    </div>
+    <fieldset class="brand-card">
+        <legend class="h5">Accounts that speak for this brand</legend>
+        <p class="form-text mt-0">The accounts you tick for a post decide which brand writes it.</p>
+        {{ account_ticks() }}
+    </fieldset>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+        <button type="submit" class="btn btn-primary btn-lg" id="save-btn">Save brand</button>
+        {% if brand.status == 'ready' %}
+        <button type="button" class="btn btn-outline-secondary" id="reread-btn">Read the website again</button>
+        {% else %}
+        <a class="btn btn-link" href="{{ url_for('brand_page') }}">Finish later</a>
+        {% endif %}
+    </div>
+    <div class="form-text mt-2" id="wait" role="status"></div>
+</form>
+{% if told %}
+<details class="brand-card mt-4">
+    <summary>See exactly what the writer is told</summary>
+    <div class="brand-told">{{ told }}</div>
+</details>
+{% endif %}
+
+{# ───────────────────────────── The list ─────────────────────────── #}
+{% else %}
+{% if saved %}
+<div class="alert alert-success" id="saved-note" style="max-width: 46rem">
+    <strong>{{ saved.name }} is ready.</strong>
+    {% if saved.accounts %}Every new draft for {% for a in saved.accounts %}{{ a.platform_name }} ({{ a.label }}){% if loop.revindex == 2 %} and {% elif not loop.last %}, {% endif %}{% endfor %} is now written as {{ saved.name }}.
+    {% else %}No account speaks for it yet. Press Edit and tick one, so its drafts are written this way.{% endif %}
+    <div class="mt-3"><a class="btn btn-primary" href="{{ url_for('compose_page') }}">Write a post</a></div>
+</div>
+{% endif %}
+
+{% for d in drafts %}
+{% set name = d.draft.name or (d.draft.outreach or {}).name or (d.draft.site or {}).name or 'A new brand' %}
+<div class="brand-card d-flex flex-wrap align-items-center gap-3" data-brand-card="{{ d.id }}">
+    <div class="flex-grow-1"><strong>{{ name }}</strong> is not finished: {{ '2 of 3 steps done' if d.draft.suggestion else '1 of 3 steps done' }}.</div>
+    <a class="btn {{ 'btn-outline-primary' if saved else 'btn-primary' }}" href="{{ url_for('brand_edit', brand_id=d.id) }}">Continue</a>
+    <button type="button" class="btn btn-danger-quiet delete-btn" data-id="{{ d.id }}" data-name="{{ name }}">Discard</button>
+</div>
+{% endfor %}
+
+{% for b in brands %}
+<section class="brand-card" data-brand-card="{{ b.id }}">
+    <div class="d-flex flex-wrap gap-3 align-items-start">
+        {% if b.logo_url %}<img src="{{ b.logo_url }}" alt="" class="brand-logo" referrerpolicy="no-referrer">{% endif %}
+        <div style="flex: 1 1 12rem; min-width: 0">
+            <h2 class="h5 mb-1">{{ b.name }}
+                {% if b.is_default and brands|length > 1 %}<span class="badge text-bg-secondary">Writes your articles</span>{% endif %}
+                {% for c in b.colors %}<span class="brand-swatch" style="background: {{ c }}" title="{{ c }}"></span>{% endfor %}
+            </h2>
+            <p class="mb-2">{{ b.summary|md_preview(180) }}</p>
+            <p class="text-muted mb-0">
+                {% if b.accounts %}Speaks on {% for a in b.accounts %}{{ a.platform_name }} ({{ a.label }}){% if not loop.last %}, {% endif %}{% endfor %}
+                {% else %}No account speaks for it yet.{% endif %}
+            </p>
+        </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2 mt-3">
+        <a class="btn btn-outline-primary" href="{{ url_for('brand_edit', brand_id=b.id) }}">Edit</a>
+        {% if not b.is_default %}<button type="button" class="btn btn-outline-secondary default-btn" data-id="{{ b.id }}">Use for articles</button>{% endif %}
+        <button type="button" class="btn btn-danger-quiet delete-btn" data-id="{{ b.id }}" data-name="{{ b.name }}">Delete</button>
+    </div>
+</section>
+{% endfor %}
+
+{% if brands and unassigned %}
+<div class="brand-card" id="unassigned">
+    <h2 class="h6">Accounts with no brand</h2>
+    <p class="mb-0">{% for a in unassigned %}{{ a.platform_name }} ({{ a.label }}){% if not loop.last %}, {% endif %}{% endfor %}.
+        <span class="text-muted">Their drafts are written without one. Press Edit on a brand and tick them to change that.</span></p>
+</div>
+{% endif %}
+{% endif %}
+
+<script>
+const BRAND_ID = {{ (brand.id if brand is defined else none)|tojson }};
+const BRAND_COLORS = {{ (colors if colors is defined else [])|tojson }};
+
+// Every request from this page goes through here, so a failure always arrives
+// as an Error that carries the server's words and the field they belong to.
+async function brandPost(url, body) {
+    const res = await fetch(url, { method: 'POST', body: body || new FormData(), headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    let data = {};
+    try { data = await res.json(); } catch (e) { data = {}; }
+    if (!res.ok || data.error) {
+        const error = new Error(data.error || `Request failed (${res.status})`);
+        if (data.error) error.userMessage = data.error;
+        error.data = data;
+        throw error;
+    }
+    return data;
+}
+
+function showBrandProblem(error, context) {
+    const data = error.data || {};
+    const input = data.field ? document.getElementById('f-' + data.field) : null;
+    if (data.describe) document.getElementById('describe').open = true;
+    if (input) Insights.fieldError(input, data.error, { focus: true });
+    else Insights.toast(Insights.explain(error, context), 'error');
+}
+
+// Submits a step: the button is busy at once, the wait is explained, and what
+// was typed stays put whatever happens.
+function submitStep(form, button, url, words, onError) {
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const wait = document.getElementById('wait');
+        form.querySelectorAll('input, textarea').forEach(el => { if (el.id) Insights.fieldError(el, ''); });
+        wait.textContent = typeof words.wait === 'function' ? words.wait() : words.wait;
+        Insights.busy(button, brandPost(url, new FormData(form)), { label: words.busy })
+            .then(data => { window.location.href = data.redirect; })
+            .catch(error => { wait.textContent = ''; (onError || showBrandProblem)(error, words.failed); });
+    });
+}
+
+const startForm = document.getElementById('start-form');
+if (startForm) {
+    submitStep(startForm, document.getElementById('start-btn'), '{{ url_for("brand_start") }}', {
+        busy: 'Reading…', failed: 'Could not start the brand.',
+        wait: () => document.getElementById('f-website').value.trim()
+            ? 'Reading the website takes up to half a minute.' : '',
+    });
+}
+
+const questionsForm = document.getElementById('questions-form');
+if (questionsForm) {
+    const url = `/brand/${BRAND_ID}/questions`;
+    const button = document.getElementById('questions-btn');
+    const goal = document.getElementById('f-goal');
+    document.querySelectorAll('.reason-btn').forEach(btn => btn.addEventListener('click', () => {
+        const words = btn.textContent.trim();
+        if (!goal.value.includes(words)) goal.value = [goal.value.trim(), words + '.'].filter(Boolean).join(' ');
+        goal.focus();
+    }));
+    submitStep(questionsForm, button, url, {
+        busy: 'Writing…', failed: 'Could not write the profile.',
+        wait: 'Reading everything and writing your profile takes up to a minute.',
+    }, (error, context) => {
+        if (!(error.data || {}).can_skip) return showBrandProblem(error, context);
+        Insights.toast(error.data.error, { type: 'error', action: { label: 'Fill it in myself', run: () => {
+            const body = new FormData(questionsForm);
+            body.append('skip', '1');
+            Insights.busy(button, brandPost(url, body), { label: 'Opening…' })
+                .then(data => { window.location.href = data.redirect; })
+                .catch(e => showBrandProblem(e, context));
+        } } });
+    });
+}
+
+function drawColors(colors) {
+    const box = document.getElementById('colors');
+    box.replaceChildren(...colors.map((color, i) => {
+        const wrap = document.createElement('span');
+        wrap.className = 'brand-color';
+        const input = document.createElement('input');
+        Object.assign(input, { type: 'color', name: 'colors', value: color, className: 'form-control form-control-color' });
+        input.setAttribute('aria-label', `Color ${i + 1}`);
+        const remove = document.createElement('button');
+        Object.assign(remove, { type: 'button', className: 'btn btn-icon btn-danger-quiet', textContent: '✕' });
+        remove.setAttribute('aria-label', `Remove color ${i + 1}`);
+        remove.addEventListener('click', () => drawColors(currentColors().filter((_, n) => n !== i)));
+        wrap.append(input, remove);
+        return wrap;
+    }));
+    const add = document.getElementById('add-color');
+    add.hidden = colors.length >= 3;
+}
+
+function currentColors() {
+    return Array.from(document.querySelectorAll('#colors input')).map(input => input.value);
+}
+
+function showLogo(address) {
+    const img = document.getElementById('logo-preview');
+    img.hidden = !/^https?:\/\//i.test(address);
+    if (!img.hidden) img.src = address;
+}
+
+// "From your website: About" is only true of the text the page opened with.
+function showSource(input) {
+    const source = document.querySelector(`[data-source-for="${input.name}"]`);
+    if (source) source.hidden = input.value !== input.defaultValue;
+}
+
+const reviewForm = document.getElementById('review-form');
+if (reviewForm) {
+    drawColors(BRAND_COLORS);
+    reviewForm.addEventListener('input', event => showSource(event.target));
+    const logo = document.getElementById('f-logo_url');
+    logo.addEventListener('change', () => showLogo(logo.value.trim()));
+    document.getElementById('logo-preview').addEventListener('error', (event) => { event.target.hidden = true; });
+    document.getElementById('add-color').addEventListener('click', () => {
+        const start = getComputedStyle(document.documentElement).getPropertyValue('--brand-500').trim().toLowerCase();
+        drawColors([...currentColors(), start]);
+    });
+    submitStep(reviewForm, document.getElementById('save-btn'), `/brand/${BRAND_ID}/save`, {
+        busy: 'Saving…', failed: 'Could not save the brand.', wait: '',
+    });
+
+    const reread = document.getElementById('reread-btn');
+    if (reread) reread.addEventListener('click', () => {
+        const wait = document.getElementById('wait');
+        const website = document.getElementById('f-website');
+        const body = new FormData();
+        body.append('website', website.value);
+        Insights.fieldError(website, '');
+        wait.textContent = 'Reading the website and your posts takes up to a minute. Nothing is saved until you press Save.';
+        Insights.busy(reread, brandPost(`/brand/${BRAND_ID}/reread`, body), { label: 'Reading…' }).then(data => {
+            const before = { colors: currentColors(), logo: logo.value, fields: {} };
+            const fill = (fields, colors, address) => {
+                Object.entries(fields).forEach(([key, value]) => {
+                    const input = document.getElementById('f-' + key);
+                    before.fields[key] = before.fields[key] ?? input.value;
+                    input.value = value;
+                    showSource(input);
+                });
+                drawColors(colors);
+                logo.value = address;
+                showLogo(address);
+            };
+            fill(data.fields, data.colors.length ? data.colors : before.colors, data.logo_url || before.logo);
+            Insights.toast(`Filled in from ${data.pages} page${data.pages === 1 ? '' : 's'}. Check it, then save.`, {
+                type: 'success', duration: 15000, undo: () => fill(before.fields, before.colors, before.logo),
+            });
+        }).catch(error => showBrandProblem(error, 'Could not read the website again.'))
+          .finally(() => { wait.textContent = ''; });
+    });
+}
+
+document.querySelectorAll('.default-btn').forEach(btn => btn.addEventListener('click', () => {
+    Insights.busy(btn, brandPost(`/brand/${btn.dataset.id}/default`), { label: 'Saving…' })
+        .then(() => window.location.reload())
+        .catch(error => showBrandProblem(error, 'Could not change it.'));
+}));
+
+document.querySelectorAll('.delete-btn').forEach(btn => btn.addEventListener('click', () => {
+    const card = btn.closest('[data-brand-card]');
+    Insights.deferred(o => fetch(`/brand/${btn.dataset.id}/delete`, {
+        method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, keepalive: o.keepalive,
+    }), {
+        message: `Deleted ${btn.dataset.name}. Its accounts stay connected.`,
+        hide: () => { card.hidden = true; },
+        restore: () => { card.hidden = false; },
+    });
+}));
+</script>
+{% endblock %}

@@ -142,6 +142,12 @@
             <div class="account-handle">
                 {% if account.handle %}{{ account.handle }}{% else %}{{ account.display_name or account.external_id }}{% endif %}
             </div>
+            {% if has_brands %}
+            <div class="account-handle account-brand">
+                {% if account.brand %}Speaks for <a href="{{ url_for('brand_page') }}">{{ account.brand }}</a>
+                {% else %}Speaks for no brand yet. <a href="{{ url_for('brand_page') }}">Choose one</a>{% endif %}
+            </div>
+            {% endif %}
             {% if entry.platform in ('linkedin', 'threads', 'twitter') %}
             {# LinkedIn, Threads and X show posts that link out to fewer people. With this on, a
                post's link goes out as its first comment (a first reply on Threads and X) instead;

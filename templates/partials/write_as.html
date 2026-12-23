@@ -1,0 +1,13 @@
+{# The choices of a "Write as" menu: who is speaking in what gets written.
+
+   state     brand_state()
+   auto      words for the first choice, which lets the accounts decide; leave it
+             out where no account does (an article)
+   selected  '' for no choice, 0 for no brand, or a brand id #}
+{% macro write_as_options(state, auto='', selected='') %}
+    {% if auto %}<option value="">{{ auto }}</option>{% endif %}
+    {% for b in state.brands %}
+    <option value="{{ b.id }}"{% if selected == b.id %} selected{% endif %}>{{ b.name }}</option>
+    {% endfor %}
+    <option value="0"{% if selected == 0 %} selected{% endif %}>No brand</option>
+{% endmacro %}

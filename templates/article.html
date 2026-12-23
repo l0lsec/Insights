@@ -490,6 +490,15 @@
                 <small class="text-muted">This context will be included in the AI prompt to guide post generation</small>
             </div>
             
+            {# These posts and AI edits follow the brand the article was written as. #}
+            {% set who = brand_state() %}
+            {% if who.brands %}
+            {% set mine = who.brands|selectattr('id', 'equalto', article['brand_id'])|list %}
+            <p class="small text-muted" id="article-written-as">
+                {% if article['brand_id'] == 0 %}Written with no brand.
+                {% else %}Written as {{ (mine or who.brands)[0].name }}.{% endif %}
+            </p>
+            {% endif %}
             <button type="button" class="btn btn-primary w-100" id="generate-social-btn" onclick="generateSocialCopy()">
                 ✨ Generate & Save New Posts
             </button>
@@ -651,7 +660,7 @@ function generateSocialCopy() {
         btn.classList.remove('d-none');
         
         if (data.error) {
-            results.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+            results.innerHTML = `<div class="alert alert-danger">${escapeHtml(data.error)}</div>`;
             results.classList.remove('d-none');
             return;
         }
