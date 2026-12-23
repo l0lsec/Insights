@@ -879,9 +879,16 @@ def _from_client(platform, account_id, account, result, urn_key="permalink") -> 
         return _result(platform, account_id, account, True, permalink=permalink)
 
     error = result.get("friendly")
+    retired = False
     if not error:
         raw = result.get("error")
-        if isinstance(raw, dict):
+        if isinstance(raw, dict) and raw.get("code") == "NONEXISTENT_VERSION":
+            # Every post on every LinkedIn account fails this way at once, and
+            # trying again or reconnecting changes nothing.
+            retired = True
+            error = ("LinkedIn has retired the version of its API that this copy of Insights uses. "
+                     "Update Insights, then post again. Your account and this post are fine.")
+        elif isinstance(raw, dict):
             error = raw.get("message") or str(raw)
         else:
             error = raw or "Unknown error"
@@ -890,4 +897,4 @@ def _from_client(platform, account_id, account, result, urn_key="permalink") -> 
     # one X refused for a missing grant, is the same kind of failure.
     return _result(platform, account_id, account, False, error=str(error),
                    needs_reconnect=bool(result.get("needs_reconnect")),
-                   permanent=bool(result.get("guard_error")))
+                   permanent=bool(result.get("guard_error")) or retired)

@@ -130,9 +130,12 @@ VIDEO_POLL_INTERVAL = 2.0
 VIDEO_POLL_ATTEMPTS = 150
 
 # API version for LinkedIn REST API (format: YYYYMM)
-# LinkedIn keeps versions active for ~1 year, use a recent stable version
+# LinkedIn switches a version off about a year after it comes out and then answers
+# every call with HTTP 426 NONEXISTENT_VERSION, so this needs moving every year:
+# 202611 is due to go in November 2027. A version that is not out yet is refused
+# the same way, so check a new one before using it.
 # See: https://learn.microsoft.com/en-us/linkedin/marketing/versioning
-LINKEDIN_API_VERSION = "202601"
+LINKEDIN_API_VERSION = "202611"
 
 # OAuth scopes needed for personal posting
 # Configurable via environment variable

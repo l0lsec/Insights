@@ -1,6 +1,6 @@
 """Facebook Graph API client for OAuth and posting functionality.
 
-Supports posting to Facebook Pages and Groups via the Graph API v21.0.
+Supports posting to Facebook Pages and Groups via the Graph API.
 Personal profile posting is not supported (deprecated by Facebook in 2018).
 """
 
@@ -17,7 +17,7 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-GRAPH_API_VERSION = "v21.0"
+GRAPH_API_VERSION = "v27.0"
 GRAPH_API_BASE = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
 FACEBOOK_OAUTH_URL = f"https://www.facebook.com/{GRAPH_API_VERSION}/dialog/oauth"
 

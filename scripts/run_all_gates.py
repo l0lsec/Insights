@@ -496,6 +496,8 @@ INBOX_GATES = [
 CONNECT_ERROR_GATES = [
     ("check_connect_errors.py", "CONNECT_ERRORS_OK",
      "a failed connection on LinkedIn, Threads, Instagram, Facebook or X says what happened, retries the same button, and a refused LinkedIn scope names its product and a LINKEDIN_SCOPES that works"),
+    ("check_api_versions.py", "API_VERSIONS_OK",
+     "LinkedIn's and Meta's API versions are written once and sent on every call, and a version LinkedIn retires is explained and not retried"),
 ]
 
 SUBSCRIPTION_GATES = [

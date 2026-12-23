@@ -30,12 +30,12 @@ from urllib.parse import quote
 import requests
 
 import social_publisher
-from facebook_client import GRAPH_API_BASE as FACEBOOK_API
+from facebook_client import GRAPH_API_BASE as FACEBOOK_API, GRAPH_API_VERSION
 
 logger = logging.getLogger(__name__)
 
 THREADS_API = "https://graph.threads.net/v1.0"
-INSTAGRAM_API = "https://graph.instagram.com/v21.0"
+INSTAGRAM_API = f"https://graph.instagram.com/{GRAPH_API_VERSION}"
 X_API = "https://api.x.com/2"
 TIMEOUT = (5, 20)
 MAX_PAGES = 3
