@@ -59,6 +59,7 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 - **Plan** - Fill a month from a strategy for each brand, then approve it post by post, with the keyboard if you like. Nothing goes out unapproved. See [Plan](#plan)
 - **Results** - See which posts did best, what they share, and which hours really do better, from your own numbers. See [Results](#results)
 - **Tone Selection** - Choose from professional, casual, witty, educational, or promotional tones
+- **Graphics and Carousels** - Turn a post's own words into a finished picture or a swipeable carousel in your brand's colors, edited by clicking the words. See [Graphics and Carousels](#graphics-and-carousels)
 - **Image Management** - Upload images, search stock photos (Unsplash, Pexels, Pixabay), and attach to posts
 - **Bulk Operations** - Bulk edit, delete, find-and-replace, and image assignment across posts
 
@@ -196,7 +197,8 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `github_client.py` | GitHub repo URL parsing and metadata/README fetching for source ingestion |
 | `stock_images.py` | Stock image search across Unsplash, Pexels, and Pixabay with keyword extraction |
 | `templates/` | Flask HTML templates for all pages (feeds, articles, compose, schedule, library, `brand.html`, etc.) |
-| `static/` | Static assets (logo, favicon) |
+| `graphics.py` | Graphics and carousels - the designs, colors that can always be read, filling them in from a post, and drawing them with a headless browser |
+| `static/` | Static assets (logo, favicon) and shared scripts. `graphic-fit.js` sizes a graphic's text, in the editor and in the drawn picture alike |
 | `insights.db` | Local SQLite database (created on first run) |
 
 ## Requirements
@@ -237,6 +239,7 @@ Use the venv’s pip so packages install into the venv (avoids “Defaulting to 
 ```bash
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+python -m playwright install --only-shell chromium   # draws graphics and carousels
 ```
 
 If you see **“Defaulting to user installation because normal site-packages is not writeable”** or scripts installed to `~/Library/Python/3.x/bin`, you’re not using the venv’s pip. Use `python -m pip` (and run the app with `python insights_web.py`), not `pip3`/`python3`, so the venv’s interpreter is used. With the venv activated, `which python` should show a path inside the project’s `venv/`.
@@ -691,7 +694,9 @@ approve it.
 
 1. **Strategy**, one per [brand](#brands): three to five themes with a share of
    the posts each, words your readers search for, and how many posts a week on
-   each platform, as words only or with a photo. **Suggest themes for me** drafts
+   each platform, as words only, with a picture or as a carousel. Pictures are
+   [graphics](#graphics-and-carousels) in your colors, or a stock photo when they
+   cannot be drawn. **Suggest themes for me** drafts
    it from your brand, your recent posts and the ones that did best. Shares that
    do not add up to 100 are scaled when you save.
 2. **Plan the month.** Insights picks free posting times, best hours first when
@@ -705,7 +710,8 @@ approve it.
    it will look on every platform it goes to, with **Approve**, **Edit** and
    **Skip**. By keyboard: `A`, `E`, `S`, and `U` for Undo. On a phone, swipe right
    to approve and left to skip. A draft that is too long, or an Instagram post
-   without a photo, says what to fix before it can be approved.
+   without a picture, says what to fix before it can be approved. **Change the
+   picture** opens it in the editor, and **Use a photo instead** swaps it.
 
 An approved post keeps its time. When another post is missed or fails, or you
 change posting times or limits, the rest of the queue moves around it. If the
@@ -717,6 +723,44 @@ posts alone. Writing stops for the day at the amount set under **More choices**
 in the strategy, which counts everything the AI writes in the background.
 
 Verify with `python scripts/check_month_plan.py <section>` (see the file for the
+sections).
+
+### Graphics and Carousels
+
+**Make a graphic** and **Make a carousel**, on every card in Compose without a
+video, turn the post's own words into finished pictures. The Plan does the same
+for its drafts.
+
+- **Eight designs:** quote, tips list, big number, question, myth and fact,
+  checklist, announcement, before and after. Insights fills in the ones that suit
+  the post and you pick. A carousel is a cover, one idea a slide, and a closing
+  slide, 3 to 10 in all. **Picture designs** on the Brand page is where you tick the
+  designs you like.
+- **What you see is what gets posted.** Click any words to change them. The
+  preview is the page the picture is drawn from. Text is sized to fit and never
+  cut: if it is too long, Insights says by how much.
+- **The words come from the post.** A number the post does not state, or a quote
+  that is not in it, is refused. What you type yourself is up to you.
+- **Your colors, always readable.** Four looks are made from the brand's colors,
+  and every text has at least 4.5 to 1 contrast on what is behind it. The brand's
+  name, website and logo sign each picture.
+- **Shapes:** portrait, square, wide, and Story, which goes out as an Instagram
+  Story. A photo from the post or from your Content Library can sit behind the
+  words. A library file that is still in the cloud is downloaded only when you
+  pick it.
+- **Several pictures on every platform.** A carousel goes out as one post with all
+  its slides on Instagram, Threads, X, Facebook and LinkedIn. (Instagram, Threads,
+  X and LinkedIn take up to 20 images.) If a platform does not take one of
+  them, nothing is posted there. Each slide's words are sent as its description
+  for people who cannot see it, on Instagram, Facebook and LinkedIn.
+- Setting another image on a card replaces its carousel on every platform.
+
+Drawing needs Playwright and its browser, once:
+`python -m playwright install --only-shell chromium`. It runs on your computer,
+with no network access. Meta's platforms fetch pictures from a public address, so
+Instagram, Threads and Facebook need Cloudinary set up, as for any image.
+
+Verify with `python scripts/check_graphics.py <section>` (see the file for the
 sections).
 
 ### Results

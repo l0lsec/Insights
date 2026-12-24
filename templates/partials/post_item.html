@@ -198,6 +198,20 @@
                             <pre class="social-copy-text" id="saved-post-{{ group.id }}" contenteditable="true" onfocus="enablePostEdit(this)" onblur="autoSavePost({{ group.id }}, this, 'standalone')">{{ group.content }}</pre>
                             <!-- Image attachment section -->
                             <div class="post-image-section mt-2" id="image-section-{{ group.id }}">
+                                {# Pictures drawn from the post's own words. A post with a video sends the video. #}
+                                {% if not group.video_url %}
+                                <div class="graphic-bar mb-2" data-cover="{{ group.image_url or '' }}">
+                                    {% if group.slides|length > 1 %}
+                                    <div class="graphic-slides" role="group" aria-label="Carousel, {{ group.slides|length }} slides">
+                                        {% for slide in group.slides %}<img src="{{ slide.url }}" alt="Slide {{ loop.index }}: {{ slide.alt }}" loading="lazy">{% endfor %}
+                                    </div>
+                                    {% endif %}
+                                    {% for kind, name in [('graphic', 'graphic'), ('carousel', 'carousel')] %}
+                                    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('graphic_editor', where='post', subject_id=group.id, kind=kind) }}"
+                                       data-make="Make a {{ name }}">{{ 'Change the' if group.graphic_kind == kind else 'Make a' }} {{ name }}</a>
+                                    {% endfor %}
+                                </div>
+                                {% endif %}
                                 {% if group.ig %}
                                 <!-- Instagram format selector (feed / carousel / reel / story) -->
                                 <div class="d-flex align-items-center gap-2 mb-2 flex-wrap ig-format-bar">

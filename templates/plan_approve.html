@@ -22,6 +22,8 @@
     .version-who small { display: block; color: var(--muted); }
     .version-text { white-space: pre-wrap; overflow-wrap: anywhere; }
     .version-photo { display: block; max-width: 100%; max-height: 15rem; border-radius: var(--radius); margin-top: .75rem; }
+    .version-slides { display: flex; gap: .5rem; overflow-x: auto; margin-top: .75rem; padding-bottom: .35rem; }
+    .version-slides img { height: 15rem; border-radius: var(--radius); border: 1px solid var(--line); }
     .version-count { font-size: .8rem; color: var(--muted); margin-top: .5rem; }
     .version-count.is-over { color: var(--danger); font-weight: 600; }
     .approve-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
@@ -187,17 +189,23 @@ function drawVersion(post) {
         box.append(make('div', 'version-text', post.text));
         if (post.text.length > post.limit) box.append(make('div', 'version-count is-over', `${post.text.length} of ${post.limit} characters`));
     }
-    if (post.photo && post.image) {
+    if (post.slides.length) {
+        const strip = make('div', 'version-slides');
+        strip.append(...post.slides.map((slide, n) => {
+            const img = make('img');
+            return Object.assign(img, { src: slide.url, alt: `Slide ${n + 1}: ${slide.alt}`, referrerPolicy: 'no-referrer' });
+        }));
+        box.append(strip);
+    } else if (post.photo && post.image) {
         const photo = make('img', 'version-photo');
-        Object.assign(photo, { src: post.image, alt: 'The photo that goes with it', referrerPolicy: 'no-referrer' });
+        Object.assign(photo, { src: post.image, alt: 'The picture that goes with it', referrerPolicy: 'no-referrer' });
         box.append(photo);
-    } else if (post.photo && post.platform !== 'instagram') box.append(make('div', 'version-count', 'No photo was found, so it goes out as words.'));
+    } else if (post.photo && post.platform !== 'instagram') box.append(make('div', 'version-count', 'It has no picture, so it goes out as words.'));
     return box;
 }
 
 function drawActions(idea, card) {
     const row = make('div', 'approve-actions');
-    const wantsPhoto = idea.posts.some(p => p.photo);
     if (editing) {
         const save = button('Save changes', null, 'btn-primary', () => {
             const fields = {};
@@ -215,10 +223,18 @@ function drawActions(idea, card) {
         approve.disabled = idea.problems.length > 0;
         if (approve.disabled) approve.setAttribute('aria-describedby', 'approve-stops');
         row.append(approve, button('Edit', 'E', 'btn-outline-primary', startEdit), button('Skip', 'S', 'btn-outline-secondary', () => act('skip')));
-        if (wantsPhoto) {
-            const other = button('Another photo', null, 'btn-outline-secondary', () => change(other, 'photo', null, 'Looking…', 'No other photo.'));
-            row.append(other);
+        // `pictures` says of each kind whether it is drawn (true) or a photo, or not there yet (false).
+        const link = (label, kind) => {
+            const open = make('a', 'btn btn-lg btn-outline-secondary', label);
+            open.href = `/graphics/idea/${idea.id}?kind=${kind}`;
+            return open;
+        };
+        if ('image' in idea.pictures) {
+            const drawn = idea.pictures.image;
+            const other = button(drawn ? 'Use a photo instead' : 'Another photo', null, 'btn-outline-secondary', () => change(other, 'photo', null, 'Looking…', 'No other photo.'));
+            row.append(link(drawn ? 'Change the picture' : 'Make a graphic', 'graphic'), other);
         }
+        if ('carousel' in idea.pictures) row.append(link(idea.pictures.carousel ? 'Change the carousel' : 'Make the carousel', 'carousel'));
     }
     return row;
 }
@@ -255,7 +271,7 @@ function drawIdea(idea) {
         }
     }
     if (!editing && idea.problems.length) {
-        const stops = make('p', 'approve-stops', `${idea.problems.join(' ')} Press Edit to fix it.`);
+        const stops = make('p', 'approve-stops', `${idea.problems.join(' ')} ${/not made yet/.test(idea.problems.join()) && idea.problems.length === 1 ? 'Press Make the carousel.' : 'Press Edit to fix it.'}`);
         stops.id = 'approve-stops';
         card.append(stops);
     }

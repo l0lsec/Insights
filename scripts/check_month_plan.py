@@ -90,6 +90,10 @@ def rig(mix=None, brand=COACH, platforms=("threads", "twitter", "instagram")):
     insights._get_llm_client = lambda *a, **k: (model, "gate-model", "openai")
     web._maybe_attach_link_image = lambda *a, **k: None
     web._write_plan_in_background = lambda **_which: None
+    # Drawing is check_graphics.py's to prove. Here it is impossible, so pictures are stock photos.
+    def cannot_draw(*_a, **_k):
+        raise mp.graphics.GraphicError("not here")
+    mp.graphics.make = cannot_draw
     mp.stock_images.get_images_for_post = lambda words, count=5: [{"url": f"https://img.example/{n}.jpg"} for n in range(3)]
     accounts = {p: connect(db, p, f"{p}-1", f"{p} one") for p in platforms}
     brand_id = db.create_brand(**brand, status="ready")
@@ -379,9 +383,9 @@ def section_write():
     again = prompt_text(model.writes()[-1])
     check(len(model.writes()) - before == 2 and "too long" in again and "twitter at most 280" in again and "threads at most" in again, "the second try")
     check(all(len(p["content"]) < 100 for p in db.list_planned_posts(idea_id=idea)), "the shorter version was not kept")
-    check(mp.problems({"platform": "twitter", "content": "x" * 283, "image_url": None}) == ["The X/Twitter version is 3 characters too long."]
-          and mp.problems({"platform": "instagram", "content": "x", "image_url": None}) == ["Instagram needs a photo."]
-          and mp.problems({"platform": "threads", "content": " ", "image_url": None}) == ["The Threads version has no words yet."], "what holds a draft back")
+    check(mp.problems({"platform": "twitter", "format": "text", "content": "x" * 283, "image_url": None}) == ["The X/Twitter version is 3 characters too long."]
+          and mp.problems({"platform": "instagram", "format": "image", "content": "x", "image_url": None}) == ["Instagram needs a picture."]
+          and mp.problems({"platform": "threads", "format": "text", "content": " ", "image_url": None}) == ["The Threads version has no words yet."], "what holds a draft back")
 
     # A failure is kept on the idea, rested, and given up on after three.
     stuck = db.add_planned_ideas([{"brand_id": brand["id"], "pillar": "Gone theme", "topic": "Stuck", "posts": [
@@ -403,7 +407,8 @@ def section_write():
     db.save_strategy(brand["id"], PILLARS, "", {"threads": {"text": 1}}, "casual", 0.0)
     check(mp.write_due(now=NOW) == 0, "a cap of nothing must write nothing")
     source = open(os.path.join(REPO, "month_plan.py"), encoding="utf-8").read()
-    check("usage_meter.usage_context(\"proactive\")" in source and "category=\"social_posts\"" in source, "the cost must be counted where the cap looks")
+    check("usage_meter.usage_context(\"proactive\")" in source and 'for category in ("social_posts", "graphic")' in source,
+          "the cost of words and of pictures must be counted where the cap looks")
     loop = open(os.path.join(REPO, "insights_web.py"), encoding="utf-8").read()
     loop = loop[loop.index("def content_agent_worker"):loop.index("# ── Outreach ──")]
     check("month_plan.write_due()" in loop and "month_plan.approve" not in loop, "the worker writes, and never approves")
@@ -451,7 +456,7 @@ def section_approve():
         check(answer.status_code == 409 and why in answer.get_json()["error"] and len(db.list_scheduled_posts()) == before, f"{why}: {answer.get_json()}")
         return idea
     refused("20 characters too long", on="twitter", content="x" * 300)
-    refused("Instagram needs a photo", on="instagram", image_url=None)
+    refused("Instagram needs a picture", on="instagram", image_url=None)
     broken = refused("has no words yet", on="twitter", content="")
     check(act(broken, "edit", text_twitter="Fixed", photo="https://i.example/b.jpg").get_json()["idea"]["problems"] == [], "an edit must clear the problem")
     act(broken, "edit", text_twitter="One\r\n\r\nTwo\r\n")
@@ -546,7 +551,7 @@ def section_strategy():
     saved = client.post(url + "/save", data=form, headers=XHR).get_json()
     strategy = db.get_strategy(brand["id"])
     check([p["share"] for p in strategy["pillars"]] == [63, 37] and "100" in saved["note"] and strategy["max_cost_usd"] == 0.25, f"{strategy}")
-    check(strategy["mix"] == {"threads": {"text": 5, "image": 2}, "instagram": {"image": 3}},
+    check(strategy["mix"] == {"threads": {"text": 5, "image": 2, "carousel": 0}, "instagram": {"image": 3, "carousel": 0}},
           f"Instagram takes no words-only post, and LinkedIn is not this brand's: {strategy['mix']}")
     for change, why in (({"pillar_name": ["", "", ""]}, "at least one theme"), ({"pillar_name": ["Same", "same", ""]}, "another name"),
                         ({"mix_threads_text": "0", "mix_threads_image": "", "mix_instagram_image": "x"}, "how many posts a week"),
@@ -556,7 +561,7 @@ def section_strategy():
         check(answer.status_code == 400 and why in answer.get_json()["error"], f"{change} answered {answer.get_json()}")
     check(db.get_strategy(brand["id"]) == strategy, "a refused save changed the strategy")
     pillars, _k, mix, note = mp.clean_strategy([{"name": n, "share": ""} for n in "abc"], "", {"threads": {"text": "900"}}, ["threads"])
-    check([p["share"] for p in pillars] == [34, 33, 33] and mix == {"threads": {"text": 50, "image": 0}} and note, "no shares given means equal ones")
+    check([p["share"] for p in pillars] == [34, 33, 33] and mix == {"threads": {"text": 50, "image": 0, "carousel": 0}} and note, "no shares given means equal ones")
 
     # The starting numbers come from what each account did lately, at most one a day.
     now = datetime(2027, 1, 20)

@@ -587,6 +587,51 @@ class LinkedInClient:
                 "error": error_data,
             }
 
+    def create_carousel_post(
+        self,
+        access_token: str,
+        author_urn: str,
+        text: str,
+        slides: list,
+        visibility: str = "PUBLIC",
+    ) -> dict:
+        """Create a post with 2 to 20 pictures (LinkedIn's MultiImage), in order.
+
+        ``slides`` are ``{"url", "alt"}``. A picture LinkedIn does not take fails
+        the post before it exists, so it never goes out with some missing.
+        """
+        images = []
+        for number, slide in enumerate(slides, start=1):
+            image_urn = self.upload_image_from_url(access_token, author_urn, slide["url"])
+            if not image_urn:
+                return {"success": False, "error": {
+                    "message": f"LinkedIn did not take picture {number} of {len(slides)}, so nothing was posted."}}
+            images.append({"id": image_urn, "altText": slide.get("alt") or ""})
+        response = requests.post(
+            LINKEDIN_POSTS_URL,
+            json={
+                "author": author_urn,
+                "commentary": text,
+                "visibility": visibility,
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
+                "content": {"multiImage": {"images": images}},
+                "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
+            },
+            headers=self._get_api_headers(access_token),
+            timeout=30,
+        )
+        if response.status_code == 201:
+            return {"success": True, "post_urn": response.headers.get("x-restli-id", ""),
+                    "status_code": response.status_code}
+        error_data = _error_json(response)
+        logger.error("LinkedIn carousel post failed: %s - %s", response.status_code, error_data)
+        return {"success": False, "status_code": response.status_code, "error": error_data}
+
     def upload_video_from_url(
         self,
         access_token: str,

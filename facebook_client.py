@@ -6,6 +6,7 @@ Personal profile posting is not supported (deprecated by Facebook in 2018).
 
 from __future__ import annotations
 
+import json
 import os
 import logging
 import secrets
@@ -252,14 +253,8 @@ class FacebookClient:
             logger.error("Facebook API request failed: %s", e)
             return {"success": False, "error": {"message": str(e)}}
 
-    def publish_image_post(
-        self,
-        page_access_token: str,
-        page_id: str,
-        text: str,
-        image_url: str,
-    ) -> dict:
-        """Publish a post with an image to a Facebook Page.
+    def _send_photo(self, page_access_token: str, page_id: str, image_url: str, fields: dict) -> tuple:
+        """Give a Page one photo: ``(status, answer)``. Raises what ``requests`` raises.
 
         Tries URL-based upload first (lets Facebook fetch the image itself).
         On Facebook's generic ``code=1`` (``API_UNKNOWN``) error, which in
@@ -274,61 +269,34 @@ class FacebookClient:
         # FB photos endpoint accepts up to ~10MB. Anything larger will be
         # rejected regardless of upload method, so don't even try.
         max_bytes = 10 * 1024 * 1024
+        fields = {**fields, "access_token": page_access_token}
 
-        def _post_via_url() -> tuple[int, dict]:
-            r = requests.post(
-                endpoint,
-                data={
-                    "message": text,
-                    "url": image_url,
-                    "access_token": page_access_token,
-                },
-                timeout=60,
-            )
-            return r.status_code, _safe_json(r)
+        response = requests.post(endpoint, data={**fields, "url": image_url}, timeout=60)
+        status, data = response.status_code, _safe_json(response)
+        if status == 200 or ((data or {}).get("error") or {}).get("code") != 1:
+            return status, data
 
-        def _post_via_bytes() -> tuple[int, dict]:
-            logger.info("Downloading image for Facebook byte upload: %s", image_url)
-            img_resp = requests.get(image_url, timeout=30, stream=True)
-            img_resp.raise_for_status()
-            content = img_resp.raw.read(max_bytes + 1, decode_content=True)
-            if len(content) > max_bytes:
-                return 0, {
-                    "error": {
-                        "message": (
-                            f"Image exceeds Facebook's ~10MB photo limit "
-                            f"({len(content)} bytes)"
-                        )
-                    }
-                }
-            mime = img_resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
-            filename = image_url.rsplit("/", 1)[-1].split("?")[0] or "image.jpg"
-            r = requests.post(
-                endpoint,
-                data={"message": text, "access_token": page_access_token},
-                files={"source": (filename, content, mime)},
-                timeout=120,
-            )
-            return r.status_code, _safe_json(r)
+        logger.warning("Facebook URL-based image upload returned code=1; retrying with direct byte upload.")
+        img_resp = requests.get(image_url, timeout=30, stream=True)
+        img_resp.raise_for_status()
+        content = img_resp.raw.read(max_bytes + 1, decode_content=True)
+        if len(content) > max_bytes:
+            return 0, {"error": {"message": f"Image exceeds Facebook's ~10MB photo limit ({len(content)} bytes)"}}
+        mime = img_resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
+        filename = image_url.rsplit("/", 1)[-1].split("?")[0] or "image.jpg"
+        response = requests.post(endpoint, data=fields, files={"source": (filename, content, mime)}, timeout=120)
+        return response.status_code, _safe_json(response)
 
+    def publish_image_post(
+        self,
+        page_access_token: str,
+        page_id: str,
+        text: str,
+        image_url: str,
+    ) -> dict:
+        """Publish a post with an image to a Facebook Page."""
         try:
-            status, data = _post_via_url()
-
-            # FB code 1 (API_UNKNOWN) on /photos with a `url` param is almost
-            # always a remote-fetch failure on FB's side. Retry by uploading
-            # the bytes ourselves before giving up.
-            err_code = ((data or {}).get("error") or {}).get("code")
-            if status != 200 and err_code == 1:
-                logger.warning(
-                    "Facebook URL-based image upload returned code=1; "
-                    "retrying with direct byte upload."
-                )
-                try:
-                    status, data = _post_via_bytes()
-                except requests.RequestException as e:
-                    logger.error("Facebook byte upload fetch failed: %s", e)
-                    return {"success": False, "error": {"message": str(e)}}
-
+            status, data = self._send_photo(page_access_token, page_id, image_url, {"message": text})
             if status == 200:
                 post_id = data.get("post_id") or data.get("id", "")
                 return {
@@ -342,6 +310,34 @@ class FacebookClient:
             return {"success": False, "status_code": status, "error": data}
         except requests.RequestException as e:
             logger.error("Facebook image post request failed: %s", e)
+            return {"success": False, "error": {"message": str(e)}}
+
+    def publish_carousel_post(self, page_access_token: str, page_id: str, text: str, slides: list) -> dict:
+        """Publish several pictures as one Page post, in order.
+
+        ``slides`` are ``{"url", "alt"}``. Each is uploaded unpublished first, so a
+        picture Facebook refuses fails the post before anything is live. Facebook
+        deletes the ones left over within a day.
+        """
+        fields = {"message": text, "access_token": page_access_token}
+        try:
+            for number, slide in enumerate(slides):
+                status, data = self._send_photo(page_access_token, page_id, slide["url"], {
+                    "published": "false", **({"alt_text_custom": slide["alt"]} if slide.get("alt") else {})})
+                if status != 200 or not data.get("id"):
+                    logger.error("Facebook carousel photo %d failed: %s - %s", number + 1, status, data)
+                    return {"success": False, "status_code": status, "error": data}
+                fields[f"attached_media[{number}]"] = json.dumps({"media_fbid": data["id"]})
+            response = requests.post(f"{GRAPH_API_BASE}/{page_id}/feed", data=fields, timeout=60)
+            data = _safe_json(response)
+            if response.status_code == 200:
+                post_id = data.get("id", "")
+                return {"success": True, "post_id": post_id, "status_code": 200,
+                        "permalink": f"https://www.facebook.com/{post_id.replace('_', '/posts/')}"}
+            logger.error("Facebook carousel post failed: %s - %s", response.status_code, data)
+            return {"success": False, "status_code": response.status_code, "error": data}
+        except requests.RequestException as e:
+            logger.error("Facebook carousel request failed: %s", e)
             return {"success": False, "error": {"message": str(e)}}
 
     def publish_video_post(

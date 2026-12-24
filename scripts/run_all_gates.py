@@ -677,12 +677,45 @@ MONTH_PLAN_GATES = [
      ("docs",)),
 ]
 
+# Branded graphics and carousels. One script, one gate per claim, picked by argument.
+# Four use the headless browser the app draws with (python -m playwright install
+# --only-shell chromium). The model and the platforms are answered from the gate.
+GRAPHICS_GATES = [
+    ("check_graphics.py", "GRAPHICS_FIT_OK",
+     "every design at every size holds its longest allowed text, awkward words included, with nothing overflowing or too small, measured in the browser",
+     ("fit",)),
+    ("check_graphics.py", "GRAPHICS_CONTRAST_OK",
+     "all text on any brand color, look or photo has at least 4.5 to 1 contrast, measured in the browser",
+     ("contrast",)),
+    ("check_graphics.py", "GRAPHICS_FILL_OK",
+     "a graphic's words come from the post: invented numbers, changed quotes and over-long text are refused, never cut",
+     ("fill",)),
+    ("check_graphics.py", "GRAPHICS_SAFE_OK",
+     "the drawing browser reaches no network, text cannot become markup, and logos and photos take only the safe paths",
+     ("safe",)),
+    ("check_graphics.py", "GRAPHICS_CARRY_OK",
+     "a carousel stays with its card and queue row through every edit, and another image replaces it everywhere",
+     ("carry",)),
+    ("check_graphics.py", "GRAPHICS_PUBLISH_OK",
+     "a five slide carousel builds the documented requests on all five platforms, and one with a missing slide never goes out",
+     ("publish",)),
+    ("check_graphics.py", "GRAPHICS_EDITOR_OK",
+     "the picture editor works from first words to saved card, driven in a real browser",
+     ("editor",)),
+    ("check_graphics.py", "GRAPHICS_PLAN_OK",
+     "planned pictures are drawn in the owner's designs, approved as shown, and fall back to a photo or wait when they cannot be drawn",
+     ("plan",)),
+    ("check_graphics.py", "GRAPHICS_DOCS_OK",
+     "every graphics section is registered here, the README covers it, and no real business is named",
+     ("docs",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
              + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES
-             + RESULTS_GATES + MONTH_PLAN_GATES)
+             + RESULTS_GATES + MONTH_PLAN_GATES + GRAPHICS_GATES)
 
 
 def _unpack(entry):

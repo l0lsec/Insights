@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Picture designs | Insights{% endblock %}
+{% block header %}Picture designs for {{ brand.name }}{% endblock %}
+{% block subtitle %}<p class="page-subtitle">Tick the ones you like. Your plan and "Make a graphic" use only these, filled in with each post's own words.</p>{% endblock %}
+{% block page_actions %}<a class="btn btn-outline-secondary" href="{{ url_for('brand_page') }}">All brands</a>{% endblock %}
+{% block content %}
+<style>
+    .design-sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 1.25rem; }
+    .design { display: block; background: var(--surface); border: 2px solid var(--line); border-radius: var(--radius-lg); padding: .75rem; cursor: pointer; }
+    .design:has(input:checked) { border-color: var(--brand-500); }
+    .design iframe { pointer-events: none; }
+    .design-name { display: flex; gap: .5rem; align-items: center; margin-top: .6rem; min-height: var(--target-min); }
+</style>
+<form id="designs-form">
+    <div class="design-sheet">
+        {% for key, name, use in designs %}
+        <label class="design">
+            <div class="design-picture" data-title="{{ name }}"></div>
+            <span class="design-name"><input type="checkbox" class="form-check-input mt-0" name="designs" value="{{ key }}"{% if key in picked %} checked{% endif %}> <strong>{{ name }}</strong></span>
+            <span class="small text-muted">For {{ use }}.</span>
+        </label>
+        {% endfor %}
+    </div>
+    <p class="mt-3 text-muted">The words are examples. Colors and logo come from <a href="{{ url_for('brand_edit', brand_id=brand.id) }}">the brand</a>.</p>
+    <button type="submit" class="btn btn-primary btn-lg" id="designs-save" aria-describedby="designs-why">Save</button>
+    <span class="ms-2 text-muted" id="designs-why" role="status"></span>
+</form>
+<script src="{{ url_for('static', filename='graphic-fit.js') }}"></script>
+<script src="{{ url_for('static', filename='graphic-preview.js') }}"></script>
+<script>
+const PAGES = {{ pages|tojson }};
+document.querySelectorAll('.design-picture').forEach((box, n) => {
+    showGraphic(box, PAGES[n], width => Math.max(box.clientWidth, 40) / width).then(doc => doc.documentElement.classList.remove('editing'));
+});
+const form = document.getElementById('designs-form'), save = document.getElementById('designs-save');
+form.addEventListener('change', () => {
+    const none = !form.querySelector('input:checked');
+    save.disabled = none;
+    document.getElementById('designs-why').textContent = none ? 'Keep at least one design.' : '';
+});
+form.addEventListener('submit', event => {
+    event.preventDefault();
+    Insights.busy(save, fetch('{{ url_for("brand_designs_save", brand_id=brand.id) }}', { method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw data.error ? data : res;
+            window.location.href = data.redirect;
+        }).catch(error => Insights.toast(Insights.explain(error, 'Could not save.'), 'error')), { label: 'Saving…' });
+});
+</script>
+{% endblock %}

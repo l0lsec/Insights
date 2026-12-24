@@ -842,6 +842,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _init_brand_tables(conn)
         _init_results_tables(conn)
         _init_plan_tables(conn)
+        _init_graphics_columns(conn)
         conn.commit()
 
 
@@ -2703,6 +2704,7 @@ def get_scheduled_post(scheduled_id: int, db_path: str = DB_PATH) -> Optional[sq
                    st.content AS standalone_content, st.platform AS standalone_platform,
                    st.image_url AS standalone_image_url,
                    st.video_url AS standalone_video_url,
+                   st.slides AS standalone_slides,
                    st.ig_post_type AS standalone_ig_post_type,
                    st.ig_collaborators AS standalone_ig_collaborators,
                    st.ig_reel_tags AS standalone_ig_reel_tags
@@ -2882,6 +2884,7 @@ def list_scheduled_posts(
                    st.content AS standalone_content, st.platform AS standalone_platform,
                    st.image_url AS standalone_image_url,
                    st.video_url AS standalone_video_url,
+                   st.slides AS standalone_slides,
                    st.ig_post_type AS standalone_ig_post_type,
                    st.ig_collaborators AS standalone_ig_collaborators,
                    st.ig_reel_tags AS standalone_ig_reel_tags
@@ -2946,7 +2949,7 @@ def scheduled_group_key(row):
 
     The queue holds one entry per platform and account, so a post sent to three
     places is three entries. They are the same post when they have the same
-    copy, image and video, are in the same state and go out at the same moment;
+    copy, image, slides and video, are in the same state and go out at the same moment;
     that is the key. An article is the same post by its article id, since the
     copy it publishes is built from the article. An entry with nothing to show
     (its post was deleted) is never merged with anything.
@@ -2962,7 +2965,8 @@ def scheduled_group_key(row):
             return ('entry', row['id'])
         image = (_scheduled_field(row, 'social_image_url')
                  or _scheduled_field(row, 'standalone_image_url') or '')
-        what = ('copy', content, image, _scheduled_field(row, 'standalone_video_url') or '')
+        what = ('copy', content, image, _scheduled_field(row, 'standalone_video_url') or '',
+                _scheduled_field(row, 'standalone_slides') or '')
     return (post_type, what, row['status'], row['scheduled_for'])
 
 
@@ -3026,6 +3030,7 @@ def get_pending_scheduled_posts(db_path: str = DB_PATH) -> List[sqlite3.Row]:
                    st.content AS standalone_content, st.platform AS standalone_platform,
                    st.image_url AS standalone_image_url,
                    st.video_url AS standalone_video_url,
+                   st.slides AS standalone_slides,
                    st.ig_post_type AS standalone_ig_post_type,
                    st.ig_collaborators AS standalone_ig_collaborators,
                    st.ig_reel_tags AS standalone_ig_reel_tags
@@ -4023,12 +4028,12 @@ def update_standalone_post(
     with sqlite3.connect(db_path) as conn:
         if clear_image:
             conn.execute(
-                "UPDATE standalone_posts SET content = ?, image_url = NULL WHERE id = ?",
+                f"UPDATE standalone_posts SET content = ?, image_url = NULL, {_DROP_GRAPHIC} WHERE id = ?",
                 (content, post_id),
             )
         elif image_url is not None:
             conn.execute(
-                "UPDATE standalone_posts SET content = ?, image_url = ? WHERE id = ?",
+                f"UPDATE standalone_posts SET content = ?, image_url = ?, {_DROP_GRAPHIC} WHERE id = ?",
                 (content, image_url, post_id),
             )
         else:
@@ -4044,7 +4049,7 @@ def update_standalone_post_image(
     image_url: Optional[str],
     db_path: str = DB_PATH,
 ) -> None:
-    """Update only the image URL of a standalone post.
+    """Update only the image URL of a standalone post. It replaces a graphic or a carousel.
     
     Args:
         post_id: The post ID
@@ -4052,10 +4057,64 @@ def update_standalone_post_image(
     """
     with sqlite3.connect(db_path) as conn:
         conn.execute(
-            "UPDATE standalone_posts SET image_url = ? WHERE id = ?",
+            f"UPDATE standalone_posts SET image_url = ?, {_DROP_GRAPHIC} WHERE id = ?",
             (image_url, post_id),
         )
         conn.commit()
+
+
+# A post's pictures beyond the first. ``slides`` is a carousel, a JSON list of
+# {"url", "alt"}, and image_url is its first slide. ``graphic`` is what the picture
+# was drawn from (see graphics.py), so it can be changed later.
+#
+# Both belong to the picture, so setting another one drops them (_DROP_GRAPHIC),
+# and an Instagram row that was sending it as a carousel or a Story goes back to a
+# single image. A format the owner filled with other media is left alone.
+_IG_SENDS_GRAPHIC = ("graphic IS NOT NULL AND ig_post_type IN ('carousel', 'story') "
+                     "AND instr(COALESCE(media_items, ''), image_url) > 0")
+_DROP_GRAPHIC = (f"ig_post_type = CASE WHEN {_IG_SENDS_GRAPHIC} THEN 'feed' ELSE ig_post_type END, "
+                 f"media_items = CASE WHEN {_IG_SENDS_GRAPHIC} THEN NULL ELSE media_items END, "
+                 "slides = NULL, graphic = NULL")
+
+
+def _init_graphics_columns(conn) -> None:
+    """Add the columns graphics need. Safe to repeat."""
+    for table, names in (("standalone_posts", ("slides", "graphic")), ("planned_posts", ("slides", "graphic")),
+                         ("brands", ("designs",))):
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name in names:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
+
+
+def set_post_pictures(post_ids: Iterable[int], pictures: List[dict], graphic: Optional[str] = None,
+                      story: bool = False, db_path: str = DB_PATH) -> None:
+    """Give saved posts the same finished pictures: one is their image, several a carousel.
+
+    ``post_ids`` are the rows of one card, which must keep matching pictures to stay
+    one card. Instagram chooses its format per post, so its rows are set to send
+    what was made: a feed image, a carousel or, with ``story``, a Story.
+    """
+    slides = json.dumps(pictures) if len(pictures) > 1 else None
+    kind = "story" if story else "carousel" if slides else "feed"
+    items = None if kind == "feed" else json.dumps([{**picture, "kind": "image"} for picture in pictures])
+    with sqlite3.connect(db_path) as conn:
+        for post_id in post_ids:
+            conn.execute("UPDATE standalone_posts SET image_url = ?, slides = ?, graphic = ? WHERE id = ?",
+                         (pictures[0]["url"], slides, graphic, post_id))
+            conn.execute("UPDATE standalone_posts SET ig_post_type = ?, media_items = ? "
+                         "WHERE id = ? AND platform = 'instagram'", (kind, items, post_id))
+        conn.commit()
+
+
+def post_slides(post_id: Optional[int], db_path: str = DB_PATH) -> List[dict]:
+    """The slides of a saved post's carousel, or [] for a post with one picture or none."""
+    if not post_id:
+        return []
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT slides FROM standalone_posts WHERE id = ?", (post_id,)).fetchone()
+    slides = _json_or(row[0], []) if row else []
+    return slides if isinstance(slides, list) else []
 
 
 def update_standalone_post_video(
@@ -8105,7 +8164,7 @@ def discard_unsent_draft(message_id: int, db_path: str = DB_PATH) -> bool:
 BRAND_NONE = 0
 
 BRAND_TEXT_FIELDS = ("name", "website", "summary", "audience", "goal", "offers", "voice", "avoid")
-_BRAND_JSON = {"colors": list, "sources": dict, "draft": dict}
+_BRAND_JSON = {"colors": list, "sources": dict, "draft": dict, "designs": list}
 _BRAND_UPDATABLE = set(BRAND_TEXT_FIELDS) | set(_BRAND_JSON) | {"logo_url", "status"}
 
 
@@ -8410,7 +8469,7 @@ def set_app_setting(key: str, value, db_path: str = DB_PATH) -> None:
 # draft holds its time against the ordinary queue (get_next_available_slot).
 
 _STRATEGY_JSON = {"pillars": list, "mix": dict}
-_PLANNED_UPDATABLE = {"planned_for", "topic", "content", "image_url", "status", "error", "attempts",
+_PLANNED_UPDATABLE = {"planned_for", "topic", "content", "image_url", "slides", "graphic", "status", "error", "attempts",
                       "tried_at", "standalone_post_id", "scheduled_post_id"}
 
 

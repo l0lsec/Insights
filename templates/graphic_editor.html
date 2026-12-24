@@ -1,0 +1,409 @@
+{% extends "base.html" %}
+{% set thing = 'carousel' if kind == 'carousel' else 'graphic' %}
+{% block title %}{{ 'Change' if subject.spec else 'Make' }} a {{ thing }} | Insights{% endblock %}
+{% block header %}{{ 'Change the' if subject.spec else 'Make a' }} {{ thing }}{% endblock %}
+{% block subtitle %}<p class="page-subtitle">Click any words to change them. What you see is what gets posted.</p>{% endblock %}
+{% block page_actions %}<a class="btn btn-outline-secondary" href="{{ subject.back }}">Back without saving</a>{% endblock %}
+
+{# One picture (or one carousel) of one post. The preview is the page the picture is
+   drawn from, so nothing here has to be guessed at. Nothing is saved before Use. #}
+
+{% block content %}
+<style>
+    .maker { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1.5rem; align-items: start; }
+    .maker-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.25rem; min-width: 0; }
+    .maker h2 { font-size: 1rem; margin: 0 0 .5rem; }
+    .maker section + section { margin-top: 1.5rem; }
+    #picture { overflow-x: auto; min-height: 12rem; }
+    #picture > div { margin: 0 auto; }
+    .maker-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
+    .maker-option { border: 2px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: .25rem; font-size: .75rem; line-height: 1.2; }
+    .maker-option[aria-pressed=true] { border-color: var(--brand-500); }
+    .maker-option iframe { pointer-events: none; }
+    .maker-option span { display: block; font-size: .68rem; padding: .3rem 0 .15rem; hyphens: auto; overflow-wrap: anywhere; }
+    .maker-pills { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .maker-pills .btn[aria-pressed=true] { background: var(--brand-100); border-color: var(--brand-500); color: var(--brand-700); }
+    .maker-swatch { display: inline-block; width: 1.1rem; height: 1.1rem; border-radius: 50%; border: 1px solid var(--line-strong); vertical-align: -3px; margin-right: .35rem; }
+    .maker-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; max-height: 18rem; overflow-y: auto; margin-top: .5rem; }
+    .maker-photo { border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); color: var(--muted); padding: 0; aspect-ratio: 1; overflow: hidden; font-size: .7rem; line-height: 1.25; overflow-wrap: anywhere; }
+    .maker-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .maker-say { min-height: 1.5rem; margin: .75rem 0 0; }
+    .maker-say.is-wrong { color: var(--danger); }
+    .maker-end { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1rem; }
+    @media (max-width: 991px) { .maker { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+{% if subject.choose %}
+<div class="maker-card" style="max-width: 46rem">
+    <h2 class="h5">Whose picture is this?</h2>
+    <p>This post goes to accounts of {{ subject.choose|map(attribute='name')|join(' and ') }}. A picture carries one brand's name and colors.</p>
+    <div class="maker-pills">
+        {% for b in subject.choose %}<a class="btn btn-outline-primary btn-lg" href="{{ url_for('graphic_editor', where=where, subject_id=subject_id, kind=kind, brand=b.id) }}">{{ b.name }}</a>{% endfor %}
+    </div>
+</div>
+{% elif not ready %}
+<div class="maker-card" style="max-width: 46rem">
+    <h2 class="h5">Pictures cannot be drawn on this computer yet</h2>
+    <p>Insights draws them with Playwright. Install it where Insights runs, then restart Insights:</p>
+    <p><code>pip install playwright</code><br><code>python -m playwright install --only-shell chromium</code></p>
+</div>
+{% else %}
+<div class="maker">
+    <div class="maker-card">
+        <div id="picture" data-title="Preview" tabindex="0" role="group" aria-label="Preview, with words you can edit"></div>
+        <p class="maker-say" id="say" role="status">{% if not subject.spec %}Reading the post and writing the words takes about 20 seconds.{% endif %}</p>
+        <div class="maker-pills" id="tools" hidden></div>
+        <div class="maker-end">
+            <button type="button" class="btn btn-primary btn-lg" id="use-btn" disabled aria-describedby="say">Use this {{ thing }}</button>
+            <button type="button" class="btn btn-outline-secondary" id="again-btn">Write new words</button>
+        </div>
+    </div>
+    <div class="maker-card">
+        {% if kind == 'graphic' %}
+        <section>
+            <h2>Design</h2>
+            <div class="maker-options" id="options" role="group" aria-label="Designs filled in from your post"></div>
+            <div class="maker-pills mt-2" id="more-designs"></div>
+        </section>
+        {% endif %}
+        <section>
+            <h2>Shape</h2>
+            <div class="maker-pills" id="sizes" role="group" aria-label="Shape">
+                {% for key, name in sizes %}<button type="button" class="btn btn-outline-secondary" data-value="{{ key }}" aria-pressed="false">{{ name }}</button>{% endfor %}
+            </div>
+            <div class="form-text" id="size-note"></div>
+        </section>
+        <section>
+            <h2>Colors</h2>
+            <div class="maker-pills" id="looks" role="group" aria-label="Colors">
+                {% for key, name, c in looks %}<button type="button" class="btn btn-outline-secondary" data-value="{{ key }}" aria-pressed="false"><span class="maker-swatch" style="background: linear-gradient(135deg, {{ c.bg }} 60%, {{ c.accent }} 60%)"></span>{{ name }}</button>{% endfor %}
+            </div>
+            {% if not brand %}<div class="form-text">These are plain colors. <a href="{{ url_for('brand_page') }}">Set up your brand</a> to use yours, with your name on the picture.</div>
+            {% elif not brand.colors %}<div class="form-text">{{ brand.name }} has no colors yet. <a href="{{ url_for('brand_edit', brand_id=brand.id) }}">Add them</a>.</div>{% endif %}
+        </section>
+        <section>
+            <h2>Photo behind the words</h2>
+            <div class="maker-pills">
+                <button type="button" class="btn btn-outline-secondary" id="no-photo" aria-pressed="true">None</button>
+                {% if subject.photo %}<button type="button" class="btn btn-outline-secondary" id="own-photo" aria-pressed="false">This post's photo</button>{% endif %}
+                {% if library %}<button type="button" class="btn btn-outline-secondary" id="library-btn" aria-expanded="false" aria-controls="library">From my library</button>{% endif %}
+            </div>
+            {% if library %}
+            <div id="library" hidden>
+                <label class="form-label small mt-2 mb-1" for="library-q">Search your Content Library</label>
+                <input type="search" class="form-control" id="library-q" placeholder="A folder, a place, a year">
+                <div class="maker-photos" id="library-files"></div>
+                <div class="form-text" id="library-note" role="status"></div>
+            </div>
+            {% endif %}
+        </section>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='graphic-fit.js') }}"></script>
+<script src="{{ url_for('static', filename='graphic-preview.js') }}"></script>
+<script>
+const KIND = {{ kind|tojson }}, WHERE = {{ where|tojson }}, SUBJECT = {{ subject_id|tojson }};
+const DESIGNS = {{ designs|tojson }}, PICKED = {{ picked|tojson }}, FRAMES = {{ frames|tojson }}, MOST_SLIDES = {{ most_slides|tojson }};
+const SAVED = {{ subject.spec|tojson }};
+
+// The picture being made. Kept apart from the page, so its rules can be tested alone.
+// For a graphic, `slides` are the designs to choose from and `at` the one chosen; for
+// a carousel they are its slides and `at` the one being worked on.
+const state = {
+    slides: SAVED ? SAVED.slides : [], at: 0,
+    size: SAVED ? SAVED.size : 'portrait', look: SAVED ? SAVED.look : 'color', photo: SAVED ? SAVED.photo : null,
+    brand_id: {{ (brand.id if brand else none)|tojson }},
+};
+
+function lineProblem(design, key, text) {
+    const field = DESIGNS[design].fields[key];
+    const over = text.trim().length - field.limit;
+    if (over > 0) return `"${field.label}" is ${over} character${over === 1 ? '' : 's'} too long.`;
+    if (field.required && !text.trim()) return `"${field.label}" is empty.`;
+    return '';
+}
+
+// The first thing that stops a slide from being used, or ''.
+function slideProblem(slide) {
+    for (const key of Object.keys(DESIGNS[slide.design].fields)) {
+        const value = slide.fields[key];
+        for (const text of Array.isArray(value) ? value : [value || '']) {
+            const problem = lineProblem(slide.design, key, text);
+            if (problem) return problem;
+        }
+    }
+    return '';
+}
+
+function pictureProblem(made, kind) {
+    if (!made.slides.length) return 'There are no words yet.';
+    if (kind !== 'carousel') return slideProblem(made.slides[made.at]);
+    for (let n = 0; n < made.slides.length; n++) {
+        const problem = slideProblem(made.slides[n]);
+        if (problem) return `Slide ${n + 1}: ${problem}`;
+    }
+    return '';
+}
+
+// "0.items.2" names one text on the page: slide, field and, in a list, line.
+function setText(slides, path, text) {
+    const [slide, key, line] = path.split('.');
+    if (line === undefined) slides[slide].fields[key] = text;
+    else slides[slide].fields[key][line] = text;
+}
+
+// What can be done to the lists of a slide: [{label, run}], each returning a changed copy.
+function lineTools(slide) {
+    const tools = [];
+    for (const [key, field] of Object.entries(DESIGNS[slide.design].fields)) {
+        if (field.most === 1) continue;
+        const lines = slide.fields[key];
+        const name = field.label.toLowerCase();
+        const changed = next => ({ ...slide, fields: { ...slide.fields, [key]: next } });
+        if (lines.length < field.most) tools.push({ label: `Add a line to "${name}"`, run: () => changed([...lines, '']) });
+        if (lines.length > field.least) tools.push({ label: `Remove the last "${name}"`, run: () => changed(lines.slice(0, -1)) });
+    }
+    return tools;
+}
+
+// The cover stays first and the closing slide last; the ones between can move, go and be added.
+function slideTools(slides, at, most) {
+    const inner = n => slides[n] && slides[n].design === 'slide';
+    const swap = (a, b) => slides.map((slide, n) => n === a ? slides[b] : n === b ? slides[a] : slide);
+    const tools = [];
+    if (inner(at) && inner(at - 1)) tools.push({ label: 'Move earlier', run: () => ({ slides: swap(at, at - 1), at: at - 1 }) });
+    if (inner(at) && inner(at + 1)) tools.push({ label: 'Move later', run: () => ({ slides: swap(at, at + 1), at: at + 1 }) });
+    if (slides.length < most) {
+        const after = Math.min(at, slides.length - 2);
+        const empty = { design: 'slide', fields: { title: '', text: '' } };
+        tools.push({ label: 'Add a slide after this one', run: () => ({ slides: [...slides.slice(0, after + 1), empty, ...slides.slice(after + 1)], at: after + 1 }) });
+    }
+    if (inner(at) && slides.filter(slide => slide.design === 'slide').length > 1) {
+        tools.push({ label: 'Remove this slide', undo: true, run: () => ({ slides: slides.filter((_, n) => n !== at), at: at - 1 }) });
+    }
+    return tools;
+}
+
+function finished(made, kind) {
+    const { size, look, photo, brand_id } = made;
+    return { kind, size, look, photo, brand_id, slides: kind === 'carousel' ? made.slides : [made.slides[made.at]] };
+}
+
+async function graphicsPost(url, data) {
+    const res = await fetch(url, { method: 'POST', body: JSON.stringify(data), headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+    const answer = await res.json().catch(() => ({}));
+    if (res.ok && !answer.error) return answer;
+    const error = new Error(answer.error || `Request failed (${res.status})`);
+    if (answer.error) error.userMessage = answer.error;
+    error.blank = answer.blank;
+    throw error;
+}
+
+const picture = document.getElementById('picture'), say = document.getElementById('say'), use = document.getElementById('use-btn');
+
+let fitted = [];  // what fitGraphic said last, a slide each
+function tell() {
+    const tight = fitted.findIndex(slide => !slide.fits);
+    const problem = pictureProblem(state, KIND) || (tight === -1 ? ''
+        : `The text${KIND === 'carousel' ? ` on slide ${tight + 1}` : ''} does not fit the picture. Shorten it.`);
+    say.textContent = problem;
+    say.classList.toggle('is-wrong', !!problem && !!state.slides.length);
+    use.disabled = !!problem;
+}
+
+function pressed(box, value) {
+    box.querySelectorAll('[data-value]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.value === value)));
+}
+
+let drawing = 0;
+// Draws everything again: after a new design, shape, color, photo or line, not while typing.
+async function draw(focusOn) {
+    const turn = ++drawing;
+    let pages;
+    try {
+        pages = (await graphicsPost('{{ url_for("graphic_preview") }}', { kind: KIND, ...state })).pages;
+    } catch (error) {
+        if (turn === drawing) Insights.toast(Insights.explain(error, 'Could not show the picture.'), 'error');
+        return;
+    }
+    if (turn !== drawing) return;  // something else changed meanwhile
+    const doc = await showGraphic(picture, pages[KIND === 'carousel' ? 0 : state.at], (width, height) => {
+        const [w, h] = FRAMES[state.size];
+        const most = Math.min(window.innerHeight * .56, 640);
+        return KIND === 'carousel' ? Math.min(340 / w, most / h, picture.clientWidth * .88 / w)  // the next slide shows at the edge
+            : Math.min(picture.clientWidth / w, most / h);
+    });
+    fitted = fitGraphic(doc);
+    makeEditable(doc, focusOn);
+    if (KIND !== 'carousel') drawOptions(pages);
+    drawTools();
+    pressed(document.getElementById('sizes'), state.size);
+    pressed(document.getElementById('looks'), state.look);
+    document.getElementById('size-note').textContent = state.size === 'story' ? 'On Instagram it goes out as a Story.'
+        : state.size === 'link' ? 'Best next to a link, or on LinkedIn and X.' : '';
+    document.getElementById('no-photo').setAttribute('aria-pressed', String(!state.photo));
+    tell();
+}
+
+function makeEditable(doc, focusOn) {
+    const offset = KIND === 'carousel' ? 0 : state.at;  // a graphic's page holds only the chosen design
+    doc.querySelectorAll('[data-field]').forEach(el => {
+        const path = el.dataset.field.replace(/^\d+/, n => String(Number(n) + offset));
+        el.contentEditable = 'plaintext-only';
+        if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true';
+        el.setAttribute('role', 'textbox');
+        el.setAttribute('aria-label', el.dataset.hint);
+        el.addEventListener('focus', () => {
+            const slide = Number(path.split('.')[0]);
+            if (KIND === 'carousel' && slide !== state.at) { state.at = slide; drawTools(); }
+        });
+        el.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); el.blur(); } });
+        el.addEventListener('input', () => {
+            const text = el.textContent.replace(/\s+/g, ' ');
+            if (!text.trim()) el.textContent = '';  // so the hint for an empty line shows
+            setText(state.slides, path, text);
+            fitted = fitGraphic(doc);
+            tell();
+            if (use.disabled) return;
+            say.textContent = `${text.trim().length} of ${el.dataset.limit} characters`;
+        });
+        if (path === focusOn) el.focus();
+    });
+}
+
+function drawOptions(pages) {
+    const box = document.getElementById('options');
+    box.replaceChildren(...state.slides.map((slide, n) => {
+        const button = document.createElement('button');
+        Object.assign(button, { type: 'button', className: 'maker-option' });
+        button.setAttribute('aria-pressed', String(n === state.at));
+        const small = document.createElement('div');
+        small.dataset.title = DESIGNS[slide.design].name;
+        const name = document.createElement('span');
+        name.textContent = DESIGNS[slide.design].name;
+        button.append(small, name);
+        button.addEventListener('click', () => { state.at = n; draw(); });
+        showGraphic(small, pages[n], width => Math.max(small.clientWidth, 40) / width).then(doc => doc.documentElement.classList.remove('editing'));
+        return button;
+    }));
+    const more = document.getElementById('more-designs');
+    const left = PICKED.filter(key => !state.slides.some(slide => slide.design === key));
+    more.replaceChildren(...left.map(key => {
+        const button = document.createElement('button');
+        Object.assign(button, { type: 'button', className: 'btn btn-sm btn-outline-secondary', textContent: `Try ${DESIGNS[key].name.toLowerCase()}` });
+        button.addEventListener('click', () => write(button, key));
+        return button;
+    }));
+}
+
+function drawTools() {
+    const box = document.getElementById('tools');
+    const slide = state.slides[state.at];
+    const change = (label, run) => {
+        const button = document.createElement('button');
+        Object.assign(button, { type: 'button', className: 'btn btn-sm btn-outline-secondary', textContent: label });
+        button.addEventListener('click', run);
+        return button;
+    };
+    const tools = lineTools(slide).map(tool => change(tool.label, () => { state.slides[state.at] = tool.run(); draw(); }));
+    if (KIND === 'carousel') {
+        const which = document.createElement('span');
+        which.className = 'text-muted align-self-center';
+        which.textContent = `Slide ${state.at + 1} of ${state.slides.length}:`;
+        tools.push(which, ...slideTools(state.slides, state.at, MOST_SLIDES).map(tool => change(tool.label, () => {
+            const before = { slides: state.slides, at: state.at };
+            Object.assign(state, tool.run());
+            draw(tool.label.startsWith('Add') ? `${state.at}.title` : undefined);
+            if (tool.undo) Insights.toast('Slide removed.', { type: 'success', undo: () => { Object.assign(state, before); draw(); } });
+        })));
+    }
+    box.replaceChildren(...tools);
+    box.hidden = !tools.length;
+}
+
+// Words from the post: all the designs, or one more. What was there comes back on Undo.
+function write(button, design) {
+    const before = { slides: state.slides, at: state.at };
+    say.classList.remove('is-wrong');
+    say.textContent = 'Reading the post and writing the words takes about 20 seconds.';
+    return Insights.busy(button, graphicsPost(`/graphics/${WHERE}/${SUBJECT}/draft`, { kind: KIND, brand_id: state.brand_id, design }), { label: 'Writing…' }).then(data => {
+        state.slides = design ? [...before.slides, ...data.slides] : data.slides;
+        state.at = design ? before.slides.length : 0;
+        draw();
+        if (before.slides.length && !design) {
+            Insights.toast('New words are in.', { type: 'success', undo: () => { Object.assign(state, before); draw(); } });
+        }
+    }).catch(error => {
+        tell();
+        const byHand = !before.slides.length && error.blank
+            && { label: 'Write it myself', run: () => { state.slides = error.blank; state.at = 0; draw(); } };
+        Insights.toast(Insights.explain(error, 'No words yet.'), { type: 'error', ...(byHand ? { action: byHand } : {}) });
+    });
+}
+
+document.getElementById('again-btn').addEventListener('click', event => write(event.currentTarget));
+document.getElementById('sizes').addEventListener('click', event => { const b = event.target.closest('[data-value]'); if (b && state.slides.length) { state.size = b.dataset.value; draw(); } });
+document.getElementById('looks').addEventListener('click', event => { const b = event.target.closest('[data-value]'); if (b && state.slides.length) { state.look = b.dataset.value; draw(); } });
+
+use.addEventListener('click', () => {
+    Insights.busy(use, graphicsPost(`/graphics/${WHERE}/${SUBJECT}/save`, finished(state, KIND)), { label: 'Drawing…' })
+        .then(data => { window.location.href = data.redirect; })
+        .catch(error => Insights.toast(Insights.explain(error, 'Not saved.'), 'error'));
+});
+
+function setPhoto(button, what) {
+    return Insights.busy(button, graphicsPost('{{ url_for("graphic_photo") }}', what), { label: '…' })
+        .then(data => { state.photo = data.photo; return draw(); })
+        .catch(error => Insights.toast(Insights.explain(error, 'No photo added.'), 'error'));
+}
+document.getElementById('no-photo').addEventListener('click', () => { state.photo = null; draw(); });
+const own = document.getElementById('own-photo');
+if (own) own.addEventListener('click', () => setPhoto(own, { where: WHERE, id: SUBJECT, kind: KIND }));
+
+const library = document.getElementById('library');
+let asked = 0;
+async function findPhotos() {
+    const turn = ++asked;
+    const note = document.getElementById('library-note'), box = document.getElementById('library-files');
+    note.textContent = 'Looking…';
+    let found;
+    try {
+        const res = await fetch('{{ url_for("graphic_library") }}?q=' + encodeURIComponent(document.getElementById('library-q').value));
+        if (!res.ok) throw res;
+        found = await res.json();
+    } catch (error) {
+        if (turn === asked) note.textContent = Insights.explain(error, 'Could not search the library.');
+        return;
+    }
+    if (turn !== asked) return;
+    note.textContent = !found.files.length ? 'No pictures match.' : found.total > found.files.length ? `The first ${found.files.length} of ${found.total.toLocaleString()}. Search to narrow it down.` : '';
+    box.replaceChildren(...found.files.map(file => {
+        const button = document.createElement('button');
+        Object.assign(button, { type: 'button', className: 'maker-photo', title: file.name });
+        if (file.here) {
+            const img = document.createElement('img');
+            Object.assign(img, { src: `/library/thumb/${file.id}`, alt: file.name, loading: 'lazy' });
+            img.addEventListener('error', () => img.replaceWith(file.name));
+            button.append(img);
+        } else button.textContent = `${file.name}, downloads ${file.mb} MB`;
+        button.addEventListener('click', () => setPhoto(button, { library: file.id }));
+        return button;
+    }));
+}
+if (library) {
+    const toggle = document.getElementById('library-btn');
+    let typing;
+    toggle.addEventListener('click', () => {
+        library.hidden = !library.hidden;
+        toggle.setAttribute('aria-expanded', String(!library.hidden));
+        if (!library.hidden) findPhotos();
+    });
+    document.getElementById('library-q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(findPhotos, 300); });
+}
+
+if (state.slides.length) draw();
+else write(document.getElementById('again-btn'));
+</script>
+{% endif %}
+{% endblock %}

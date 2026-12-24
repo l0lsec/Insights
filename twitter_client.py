@@ -425,6 +425,21 @@ class TwitterClient:
         )
 
 
+    def create_carousel_post(self, access_token: str, text: str, slides: list) -> dict:
+        """Create a post with several pictures, in order (X takes up to 20).
+
+        A picture X does not take fails the post: the words were written to go
+        with all of them, so it never goes out with some missing.
+        """
+        media_ids = []
+        for number, slide in enumerate(slides, start=1):
+            media_id = self.upload_media(access_token, slide["url"])
+            if not media_id:
+                return {"success": False, "error": {
+                    "message": f"X did not take picture {number} of {len(slides)}, so nothing was posted."}}
+            media_ids.append(media_id)
+        return self.create_post(access_token=access_token, text=text, media_ids=media_ids)
+
     def upload_video(self, access_token: str, video_url: str) -> str:
         """Upload a video through X's chunked media upload and return its media id.
 

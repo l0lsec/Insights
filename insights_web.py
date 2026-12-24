@@ -35,6 +35,7 @@ from flask import (
     send_from_directory,
     abort,
     g,
+    has_request_context,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -347,6 +348,7 @@ from outreach_rules import (
 )
 import brand_profile
 import document_extractor
+import graphics
 import month_plan
 import post_results
 from starter_prompts import grouped_starter_prompts
@@ -3609,8 +3611,9 @@ def _brand_state():
 
 @app.context_processor
 def _inject_brand_state():
-    """Let any page draw "Write as". A function, so pages that do not ask pay nothing."""
-    return {"brand_state": _brand_state}
+    """Let any page draw "Write as". A function, so pages that do not ask pay nothing.
+    ``graphics_ready`` says whether pictures can be drawn on this computer."""
+    return {"brand_state": _brand_state, "graphics_ready": graphics.installed}
 
 
 def _brand_request(brand_id=None):
@@ -3930,11 +3933,15 @@ def _plan_idea_view(idea) -> dict:
             'handle': (account['handle'] if account else '') or '',
             'avatar': (account['avatar_url'] if account else '') or '',
             'text': post['content'] or '', 'image': post['image_url'] or '', 'photo': post['format'] == 'image',
+            'slides': json.loads(post['slides'] or '[]'),
             'limit': social_publisher.CHAR_LIMITS[post['platform']], 'when': _plan_when(post['when']),
         })
     return {
         'id': idea['id'], 'state': idea['state'], 'pillar': idea['pillar'], 'topic': idea['topic'] or '',
         'when': _plan_when(idea['when']), 'late': idea['when'] <= now, 'error': idea['error'], 'posts': posts,
+        # Which pictures it has, and whether each is drawn (so it can be changed) or a photo.
+        'pictures': {fmt: any(p['graphic'] for p in idea['posts'] if p['format'] == fmt)
+                     for fmt in ('image', 'carousel') if any(p['format'] == fmt for p in idea['posts'])},
         'problems': [p for post in idea['posts'] if post['state'] == 'draft' for p in month_plan.problems(post)],
     }
 
@@ -3986,7 +3993,8 @@ def plan_page():
     for idea in ideas:
         idea['time'] = _plan_when(idea['when'], short=True)
         idea['platforms'] = [platform_name(p['platform']) for p in idea['posts'] if p['state'] != 'skipped']
-        idea['photo'] = any(p['format'] == 'image' for p in idea['posts'])
+        idea['picture'] = ('carousel' if any(p['format'] == 'carousel' for p in idea['posts'])
+                           else 'picture' if any(p['format'] == 'image' for p in idea['posts']) else '')
         by_day.setdefault(idea['when'][:10], []).append(idea)
     for row in list_scheduled_posts(status='pending', date_from=begin, date_to=end):
         if not row['pinned']:
@@ -4187,6 +4195,213 @@ def plan_write(idea_id):
         if not month_plan.write_idea(idea_id):
             raise month_plan.PlanError("The AI could not write this one. Try again, or change what it is about.")
     return _plan_act(idea_id, act)
+
+
+# ── Graphics: finished pictures in the brand's colors ───────────────────────
+#
+# graphics.py writes and draws them; these routes are its editor. A graphic is for
+# a Compose card ('post') or a planned idea ('idea'), and both use the same page.
+
+
+def _graphics_request():
+    """``(JSON body, None)`` for a request from the editor, or ``(None, response)``."""
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return None, (jsonify({"error": "Use the picture editor for this"}), 400)
+    data = request.get_json(silent=True)
+    return (data, None) if isinstance(data, dict) else (None, (jsonify({"error": "Reload the page and try again."}), 400))
+
+
+def _graphic_subject(where, subject_id, kind) -> dict | None:
+    """What a graphic is for: its words, who is speaking, what it has now, and where to go back to.
+
+    ``choose`` lists the brands to pick from when the post goes to accounts of two.
+    """
+    if where == 'post':
+        group = next((g for g in _group_standalone_posts(list_standalone_posts())
+                      if any(row['id'] == subject_id for row in g['platforms'].values())), None)
+        if group is None:
+            return None
+        rows = _ordered_group_rows(group)
+        accounts = _account_lookup()
+        speaking = [accounts.get(row['account_id'] or _default_account_for(row['platform'])) for row in rows]
+        spec = next((s for s in (graphics.read_spec(row['graphic']) for row in rows) if s and s['kind'] == kind), None)
+        subject = {'ids': [row['id'] for row in rows], 'text': rows[0]['content'] or '', 'spec': spec,
+                   'photo': rows[0]['image_url'] if not rows[0]['graphic'] else None, 'video': bool(_row_video(rows[0])),
+                   'back': url_for('compose_page', card=subject_id), 'choose': []}
+        choice = brand_profile.parse_choice(request.args.get('brand'))
+        try:
+            subject['brand'] = brand_profile.pick_brand(choice or (spec or {}).get('brand_id'), speaking)
+        except brand_profile.BrandChoiceNeeded as exc:
+            subject.update(brand=None, choose=exc.brands)
+        except brand_profile.BrandError:
+            subject['brand'] = None
+        return subject
+    fmt = 'carousel' if kind == 'carousel' else 'image'
+    posts = [p for p in database.list_planned_posts(idea_id=subject_id)
+             if p['status'] == 'draft' and p['format'] == fmt and p['content']]
+    if not posts:
+        return None
+    return {'ids': [p['id'] for p in posts], 'text': max((p['content'] for p in posts), key=len),
+            'spec': next((s for s in (graphics.read_spec(p['graphic']) for p in posts) if s), None),
+            'photo': next((p['image_url'] for p in posts if p['image_url'] and not p['graphic']), None), 'video': False,
+            'brand': database.get_brand(posts[0]['brand_id']), 'choose': [],
+            'back': url_for('plan_approve_page', brand=posts[0]['brand_id'], idea=subject_id)}
+
+
+def _graphic_brand(spec) -> dict | None:
+    """The finished brand a spec names, or None."""
+    brand = database.get_brand(spec.get('brand_id')) if isinstance(spec.get('brand_id'), int) else None
+    return brand if brand and brand['status'] == 'ready' else None
+
+
+@app.route('/graphics/<any(post, idea):where>/<int:subject_id>')
+def graphic_editor(where, subject_id):
+    """Make or change a picture: click its words to edit them, and what is shown is what is posted."""
+    kind = 'carousel' if request.args.get('kind') == 'carousel' else 'graphic'
+    subject = _graphic_subject(where, subject_id, kind)
+    if subject is None or subject['video']:
+        return redirect(url_for('compose_page') if where == 'post' else url_for('plan_page'))
+    brand = subject['brand']
+    colors = (brand or {}).get('colors') or []
+    designs = graphics.CAROUSEL if kind == 'carousel' else graphics.DESIGNS
+    sizes = [(key, name) for key, (name, _w, _h) in graphics.SIZES.items()
+             if key != 'story' or (where == 'post' and kind == 'graphic')]
+    looks = [(key, name, graphics.look_colors(key, colors)) for key, name in graphics.LOOKS.items()
+             if key != 'second' or len(colors) > 1]
+    return render_template(
+        'graphic_editor.html', where=where, subject_id=subject_id, kind=kind, subject=subject, brand=brand, sizes=sizes,
+        looks=looks, ready=graphics.installed(), picked=(brand or {}).get('designs') or list(graphics.DESIGNS),
+        designs={key: {"name": d.name, "fields": {k: {"label": f.label, "limit": f.limit, "required": f.required,
+                                                      "least": f.least, "most": f.most} for k, f in d.fields.items()}}
+                 for key, d in designs.items()},
+        frames={key: (w, h) for key, (_n, w, h) in graphics.SIZES.items()}, most_slides=graphics.CAROUSEL_SLIDES[1],
+        library=bool(database.latest_library_scan()))
+
+
+@app.route('/graphics/<any(post, idea):where>/<int:subject_id>/draft', methods=['POST'])
+def graphic_draft(where, subject_id):
+    """Fill the designs in from the post's words. Saves nothing."""
+    data, problem = _graphics_request()
+    if problem:
+        return problem
+    kind = 'carousel' if data.get('kind') == 'carousel' else 'graphic'
+    subject = _graphic_subject(where, subject_id, kind)
+    if subject is None:
+        return jsonify({"error": "That post is no longer there. Go back and pick it again."}), 404
+    brand = _graphic_brand(data)
+    only = data.get('design')
+    designs = [only] if only in graphics.DESIGNS else (brand or {}).get('designs')
+    try:
+        return jsonify({"success": True, "slides": graphics.write(brand, subject['text'], kind, designs=designs)})
+    except graphics.GraphicError as exc:
+        return jsonify({"error": str(exc), "blank": graphics.blank(kind, subject['text'])}), 502
+
+
+@app.route('/graphics/preview', methods=['POST'])
+def graphic_preview():
+    """The page of a picture as it stands, finished or not."""
+    data, problem = _graphics_request()
+    if problem:
+        return problem
+    try:
+        return jsonify({"success": True, "pages": graphics.preview(data, _graphic_brand(data))})
+    except graphics.GraphicError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route('/graphics/library')
+def graphic_library():
+    """Pictures of the Content Library to put behind the words. Nothing is downloaded to list them."""
+    scan = database.latest_library_scan()
+    if not scan:
+        return jsonify({"files": []})
+    rows, total = database.query_library_files(scan['id'], kind='image', search=request.args.get('q') or None, limit=24)
+    return jsonify({"total": total, "files": [
+        {"id": r['id'], "name": r['name'], "mb": round((r['size'] or 0) / 1024 ** 2, 1),
+         "here": media_probe.cached_thumb(r['path']) is not None or media_probe.is_materialized(r['path'])} for r in rows]})
+
+
+@app.route('/graphics/photo', methods=['POST'])
+def graphic_photo():
+    """Keep one picture as a background: a library file, or the photo the post already has."""
+    data, problem = _graphics_request()
+    if problem:
+        return problem
+    try:
+        if data.get('library') is not None:
+            row = database.get_library_file(data['library']) if isinstance(data['library'], int) else None
+            if not row or row['kind'] != 'image' or not os.path.exists(row['path']):
+                return jsonify({"error": "That picture is no longer in the library."}), 404
+            with tempfile.TemporaryDirectory() as folder:
+                copy = os.path.join(folder, 'photo.jpg')
+                # Reading a file that is still in the cloud downloads it, and only it.
+                if not media_probe.thumbnail_image(row['path'], copy, max_px=1920):
+                    return jsonify({"error": "That picture could not be read. If it is still in the cloud, try again "
+                                             "when you are online."}), 422
+                with open(copy, 'rb') as handle:
+                    body = handle.read()
+        else:
+            subject = _graphic_subject(data.get('where'), data.get('id'), data.get('kind')) \
+                if data.get('where') in ('post', 'idea') and isinstance(data.get('id'), int) else None
+            if not subject or not subject['photo']:
+                return jsonify({"error": "This post has no photo."}), 404
+            body = _load_image_for_fit(subject['photo'])
+        return jsonify({"success": True, "photo": graphics.background_photo(body)})
+    except graphics.GraphicError as exc:
+        return jsonify({"error": str(exc)}), 422
+    except (ValueError, RuntimeError) as exc:
+        app.logger.info("graphics: could not read a photo: %s", exc)
+        return jsonify({"error": "That photo could not be read. Pick another."}), 422
+
+
+@app.route('/graphics/<any(post, idea):where>/<int:subject_id>/save', methods=['POST'])
+def graphic_save(where, subject_id):
+    """Draw the picture and put it on the post, everywhere the post goes."""
+    data, problem = _graphics_request()
+    if problem:
+        return problem
+    try:
+        spec = graphics.check_spec(data)
+        subject = _graphic_subject(where, subject_id, spec['kind'])
+        if subject is None:
+            return jsonify({"error": "That post is no longer there. Go back and pick it again."}), 404
+        if where == 'idea' and spec['size'] == 'story':
+            spec['size'] = 'portrait'
+        pictures = graphics.publish_ready(spec, _graphic_brand(spec))
+    except graphics.GraphicError as exc:
+        return jsonify({"error": str(exc)}), 422
+    if where == 'post':
+        database.set_post_pictures(subject['ids'], pictures, json.dumps(spec), story=spec['size'] == 'story')
+    else:
+        month_plan.set_pictures(subject['ids'], spec, pictures)
+    return jsonify({"success": True, "redirect": subject['back']})
+
+
+@app.route('/brand/<int:brand_id>/designs')
+def brand_designs(brand_id):
+    """Every design in a brand's colors, to tick the ones it uses."""
+    brand = database.get_brand(brand_id)
+    if not brand or brand['status'] != 'ready':
+        return redirect(url_for('brand_page'))
+    sample = [{"design": key, "fields": fields} for key, fields in graphics.SAMPLES.items()]
+    return render_template(
+        'brand_designs.html', brand=brand, picked=brand['designs'] or list(graphics.DESIGNS), size=graphics.SIZES['portrait'][1:],
+        pages=graphics.preview({"slides": sample}, brand),
+        designs=[(key, design.name, design.use) for key, design in graphics.DESIGNS.items()])
+
+
+@app.route('/brand/<int:brand_id>/designs', methods=['POST'])
+def brand_designs_save(brand_id):
+    """Remember which designs a brand uses."""
+    brand, problem = _brand_request(brand_id)
+    if problem:
+        return problem
+    picked = [key for key in request.form.getlist('designs') if key in graphics.DESIGNS]
+    if not picked:
+        return jsonify({"error": "Keep at least one design."}), 400
+    # All of them is stored as no choice, so a design added later is included.
+    database.update_brand(brand_id, designs=[] if len(picked) == len(graphics.DESIGNS) else picked)
+    return jsonify({"success": True, "redirect": url_for('brand_page'), "count": len(picked)})
 
 
 # ── Results: what worked, and when to post more of it ───────────────────────
@@ -5712,6 +5927,7 @@ def _scheduled_entry_view(row):
     # planned post keeps the time it was planned for.
     entry['pinned'] = bool(entry.get('pinned'))
     entry['is_draggable'] = entry.get('status') == 'pending' and not entry['pinned']
+    entry['slide_count'] = len(_json_list_column(entry, 'standalone_slides'))
     # Collaborators and Reel tags live on the saved post and are read from it when
     # the entry publishes; the queue shows what will go out. Reel tags only count
     # when the post goes out as a Reel.
@@ -6576,8 +6792,8 @@ def _group_standalone_posts(rows):
     row is what queueing, scheduling and publishing key on, so the card is a
     view over a set of rows, not a new kind of record.
 
-    Rows group when they share the content, the image and the video, capped at one
-    row per target: a deliberate repost (the importer's ``repost`` column writes a
+    Rows group when they share the content, the image (every slide of a carousel)
+    and the video, capped at one row per target: a deliberate repost (the importer's ``repost`` column writes a
     second identical row for the same target) opens its own card instead of
     disappearing into the first one.
 
@@ -6591,7 +6807,8 @@ def _group_standalone_posts(rows):
     groups = []
     by_key = {}
     for row in rows:
-        key = (row['content'] or '', row['image_url'] or '', _row_video(row))
+        key = (row['content'] or '', row['image_url'] or '', _row_video(row),
+               row['slides'] if 'slides' in row.keys() else None)
         slot = _row_target_key(row)
         candidates = by_key.setdefault(key, [])
         for group in candidates:
@@ -6887,6 +7104,8 @@ def _enrich_post_group(group, scheduled_info, posted_info, brief_names):
         'content': primary['content'],
         'image_url': primary['image_url'],
         'video_url': _row_video(primary) or None,
+        'slides': _json_list_column(primary, 'slides'),
+        'graphic_kind': (graphics.read_spec(primary['graphic']) or {}).get('kind') if primary['graphic'] else None,
         # A card only reads as used once every platform it targets is done.
         'used': all(row['used'] for row in rows),
         'source_type': primary['source_type'],
@@ -7012,8 +7231,15 @@ def compose_page():
     like_id = request.args.get('like', type=int)
     like = post_results.find_scored(like_id) if like_id else None
 
+    # Coming back from the picture editor lands on the card it was for.
+    wanted = request.args.get('card', type=int)
+    show_card = next(({'ids': [row['id'] for row in g['platforms'].values()], 'position': n}
+                      for n, g in enumerate(groups) if any(row['id'] == wanted for row in g['platforms'].values())),
+                     None) if wanted else None
+
     return render_template(
         'compose.html',
+        show_card=show_card,
         starting_prompt=post_results.write_more_like(like) if like else '',
         post_groups=post_groups,
         group_total=len(groups),
@@ -8681,7 +8907,7 @@ def _copy_post_to_target(post, platform, account_id, siblings=()):
     ig_collaborators, ig_reel_tags = (
         _card_ig_people([post, *siblings]) if platform == 'instagram' else ([], [])
     )
-    return add_standalone_post(
+    new_id = add_standalone_post(
         ig_collaborators=ig_collaborators or None,
         ig_reel_tags=ig_reel_tags or None,
         # A LinkedIn, Threads or X row ticked onto a card publishes the way the
@@ -8698,6 +8924,10 @@ def _copy_post_to_target(post, platform, account_id, siblings=()):
         brief_run_id=post['brief_run_id'] if 'brief_run_id' in post.keys() else None,
         account_id=account_id,
     )
+    if post['graphic'] or post['slides']:
+        database.set_post_pictures(
+            [new_id], _json_list_column(post, 'slides') or [{"url": post['image_url'], "alt": ""}], post['graphic'])
+    return new_id
 
 
 @app.route('/compose/post/<int:post_id>/platform', methods=['POST'])
@@ -10305,6 +10535,25 @@ def _instagram_publish_for_post(
 # (format routing, media validation, people tags), so the shared publish path
 # borrows this rather than reimplementing it.
 social_publisher.set_instagram_publisher(_instagram_publish_for_post)
+
+
+def _store_graphic(body: bytes) -> str:
+    """Keep a drawn picture and return its address.
+
+    It is not added to the image library: a carousel is drawn again at every
+    change, and its old slides would bury the pictures the owner uploaded.
+    """
+    if CLOUDINARY_CONFIGURED:
+        return cloudinary.uploader.upload(body, folder="insights/graphics", resource_type="image")["secure_url"]
+    name = f"graphic_{uuid.uuid4().hex}.jpg"
+    with open(os.path.join(UPLOAD_FOLDER, name), 'wb') as handle:
+        handle.write(body)
+    # The month plan draws in the background, where there is no request to ask.
+    host = request.host_url if has_request_context() else f"http://localhost:{os.environ.get('PORT', 5001)}/"
+    return f"{host}static/uploads/{name}"
+
+
+graphics.connect(_fetch_safely, _store_graphic)
 
 
 @app.route('/compose/stock-images/search', methods=['GET'])

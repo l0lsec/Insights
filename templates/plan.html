@@ -126,7 +126,7 @@
             <a class="plan-idea plan-idea-{{ idea.state }}" href="{{ url_for('plan_approve_page', brand=brand.id, month=month, idea=idea.id) if idea.state in ('idea', 'draft') else url_for('schedule_list') }}"
                title="{{ state_words[idea.state] }}: {{ idea.topic }}">
                 <span class="plan-topic">{{ idea.topic }}</span>
-                <small>{{ idea.time }} · {{ idea.platforms|join(', ') }}{% if idea.photo %} · photo{% endif %}{% if view == 'week' %}<br>{{ idea.pillar }}{% endif %}
+                <small>{{ idea.time }} · {{ idea.platforms|join(', ') }}{% if idea.picture %} · {{ idea.picture }}{% endif %}{% if view == 'week' %}<br>{{ idea.pillar }}{% endif %}
                     <span class="visually-hidden">{{ state_words[idea.state] }}</span></small>
                 {% if idea.state == 'idea' and idea.error %}<small class="text-danger">{{ idea.error }}</small>{% endif %}
             </a>

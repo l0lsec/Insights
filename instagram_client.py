@@ -681,7 +681,8 @@ class InstagramClient:
         Args:
             access_token: Valid Instagram access token
             caption: The post caption (max 2200 characters)
-            media_items: list of {"url": str, "kind": "image"|"video"}
+            media_items: list of {"url": str, "kind": "image"|"video"}, and for an
+                image optionally "alt", its description for people who cannot see it
             collaborators: Optional Instagram usernames to invite (at most
                 MAX_COLLABORATORS). Sent on the carousel container itself: the
                 child items do not take collaborators.
@@ -729,6 +730,8 @@ class InstagramClient:
                     "is_carousel_item": "true",
                     "access_token": access_token,
                 }
+                if item.get("alt"):
+                    params["alt_text"] = item["alt"][:1000]
             logger.info("Creating Instagram carousel child container (%s)", kind)
             container_id, error = self._create_container(params)
             if error:

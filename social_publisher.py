@@ -262,6 +262,13 @@ def publish(
     extra = {"link_in_comment": link_in_comment} \
         if platform in LINK_REPLY_PLATFORMS and link_in_comment is not None else {}
 
+    # A saved post's carousel, read here so no caller can forget it. A video still
+    # wins over any picture, and Instagram's row already holds its own format.
+    slides = [] if video_url or platform == "instagram" \
+        else database.post_slides(standalone_post_id, db_path=db_path)
+    if len(slides) > 1:
+        extra["slides"] = slides
+
     try:
         return handler(
             resolved_id, account, text, image_url,
@@ -412,7 +419,7 @@ def _split_for_link_reply(platform, account, text, override, standalone_id, db_p
 
 
 def _linkedin(account_id, account, text, image_url, standalone_id, social_id,
-              article_title, db_path, video_url=None, link_in_comment=None):
+              article_title, db_path, video_url=None, link_in_comment=None, slides=None):
     text, comment_text, kept, failure = _split_for_link_reply(
         "linkedin", account, text, link_in_comment, standalone_id, db_path)
     if failure:
@@ -430,6 +437,8 @@ def _linkedin(account_id, account, text, image_url, standalone_id, social_id,
             text=body,
             video_url=video_url,
         )
+    elif slides:
+        result = client.create_carousel_post(token["access_token"], token["user_urn"], body, slides)
     elif image_url and not client.extract_first_url(body):
         result = client.create_image_post(
             access_token=token["access_token"],
@@ -659,7 +668,7 @@ def _threads_session(account_id, account, db_path):
 
 
 def _threads(account_id, account, text, image_url, standalone_id, social_id,
-             article_title, db_path, video_url=None, link_in_comment=None):
+             article_title, db_path, video_url=None, link_in_comment=None, slides=None):
     text, reply_text, kept, failure = _split_for_link_reply(
         "threads", account, text, link_in_comment, standalone_id, db_path)
     if failure:
@@ -672,6 +681,8 @@ def _threads(account_id, account, text, image_url, standalone_id, social_id,
     body = text[:CHAR_LIMITS["threads"]]
     if video_url:
         result = client.publish_video_post(token["access_token"], body, video_url)
+    elif slides:
+        result = client.publish_carousel_post(token["access_token"], body, slides)
     elif image_url:
         result = client.publish_image_post(token["access_token"], body, image_url)
     else:
@@ -712,7 +723,7 @@ def _twitter_session(account_id, account, db_path):
 
 
 def _twitter(account_id, account, text, image_url, standalone_id, social_id,
-             article_title, db_path, video_url=None, link_in_comment=None):
+             article_title, db_path, video_url=None, link_in_comment=None, slides=None):
     text, reply_text, kept, failure = _split_for_link_reply(
         "twitter", account, text, link_in_comment, standalone_id, db_path)
     if failure:
@@ -727,6 +738,8 @@ def _twitter(account_id, account, text, image_url, standalone_id, social_id,
         result = client.create_video_post(
             access_token=token["access_token"], text=body, video_url=video_url,
         )
+    elif slides:
+        result = client.create_carousel_post(token["access_token"], body, slides)
     elif image_url:
         result = client.create_image_post(
             access_token=token["access_token"], text=body, image_url=image_url,
@@ -757,10 +770,15 @@ def _facebook_session(account_id, account, db_path):
 
 
 def _facebook(account_id, account, text, image_url, standalone_id, social_id,
-              article_title, db_path, video_url=None):
+              article_title, db_path, video_url=None, slides=None):
     client, token, failure = _facebook_session(account_id, account, db_path)
     if failure:
         return failure
+
+    if slides:
+        result = client.publish_carousel_post(
+            token["page_access_token"], token["page_id"], text[:CHAR_LIMITS["facebook"]], slides)
+        return _from_client("facebook", account_id, account, result)
 
     extra = {"video_url": video_url} if video_url else {}
     result = client.publish_smart_post(

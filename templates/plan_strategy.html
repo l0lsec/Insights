@@ -10,11 +10,11 @@
     .plan-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; margin-bottom: 1.25rem; max-width: 52rem; }
     .pillar { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) 6.5rem auto; gap: .5rem .75rem; align-items: start; padding: .75rem 0; border-top: 1px solid var(--line); }
     .pillar:first-child { border-top: 0; }
-    .mix-row { display: grid; grid-template-columns: minmax(8rem, 1fr) repeat(2, 8rem); gap: .5rem 1rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
+    .mix-row { display: grid; grid-template-columns: minmax(8rem, 1fr) repeat(3, 7.5rem); gap: .5rem 1rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
     @media (max-width: 575px) {
         .pillar { grid-template-columns: minmax(0, 1fr) auto; }
         .pillar > div:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
-        .mix-row { grid-template-columns: 1fr 1fr; }
+        .mix-row { grid-template-columns: 1fr 1fr 1fr; }
         .mix-row > div:first-child { grid-column: 1 / -1; }
     }
 </style>
@@ -44,11 +44,12 @@
     <div class="plan-card">
         <h2 class="h5">Posts a week</h2>
         {% if platforms %}
-        <p class="text-muted">{% if saved %}What is already queued counts towards these.{% else %}Filled in from what each account posted lately, at most one a day. What is already queued counts towards these.{% endif %}</p>
+        <p class="text-muted">{% if saved %}What is already queued counts towards these.{% else %}Filled in from what each account posted lately, at most one a day. What is already queued counts towards these.{% endif %}
+            Pictures and carousels are drawn in your colors, in the <a href="{{ url_for('brand_designs', brand_id=brand.id) }}">designs you like</a>.</p>
         {% for key, name, account in platforms %}
         <div class="mix-row">
             <div><strong>{{ name }}</strong> <span class="text-muted">{{ account }}</span>{% if limits.get(key) %}<div class="small text-muted">Your daily limit is {{ limits[key] }}.</div>{% endif %}</div>
-            {% for fmt in ['text', 'image'] %}
+            {% for fmt in ['text', 'image', 'carousel'] %}
             <div>{% if fmt in platform_formats[key] %}
                 <label class="form-label small mb-1" for="mix-{{ key }}-{{ fmt }}">{{ formats[fmt] }}</label>
                 <input type="number" min="0" max="50" inputmode="numeric" class="form-control" id="mix-{{ key }}-{{ fmt }}" name="mix_{{ key }}_{{ fmt }}" value="{{ mix[key].get(fmt, 0) }}">

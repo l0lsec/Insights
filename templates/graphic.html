@@ -1,0 +1,161 @@
+<!doctype html>
+{# The page a graphic is drawn from (graphics.document): one .stage a slide, side by
+   side. It is the preview in the editor and the picture that is posted, so it holds
+   no script and loads nothing but the photo. static/graphic-fit.js sets --k, which
+   every size here follows: calc(88 * var(--u)) is 88 pixels at a scale of 1. #}
+<html lang="en"{% if editing %} class="editing"{% endif %}>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'">
+<title>Graphic</title>
+<style>
+    :root {
+        --bg: {{ colors.bg }}; --ink: {{ colors.ink }}; --deep: {{ colors.deep }}; --veil: {{ colors.veil }};
+        --accent: {{ colors.accent }}; --accent-ink: {{ colors.accent_ink }}; --on-accent: {{ colors.on_accent }};
+    }
+    * { box-sizing: border-box; margin: 0; }
+    body { display: flex; gap: 60px; width: max-content; background: transparent;
+        font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, "DejaVu Sans", "Apple Color Emoji", "Noto Color Emoji", sans-serif; }
+    .stage { position: relative; isolation: isolate; flex: 0 0 auto; width: {{ width }}px; height: {{ height }}px; overflow: hidden;
+        display: flex; flex-direction: column; gap: 48px; padding: 88px; background: var(--bg); color: var(--ink); }
+    .s-link { padding: 56px 72px; gap: 28px; }
+    .s-story { padding: 260px 88px 330px; }  /* the app's own buttons cover the top and bottom of a story */
+    .stage::before { content: ""; position: absolute; z-index: -1; right: -22%; bottom: -16%; width: 78%; aspect-ratio: 1; border-radius: 50%; background: var(--deep); }
+    .has-photo::before, .d-myth::before, .d-before_after::before { display: none; }
+    .photo { position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .veil { position: absolute; z-index: -1; inset: 0; background: var(--veil); }
+
+    .body { flex: 1 1 0; min-height: 0; display: flex; align-items: center; }
+    .fit { --u: calc(var(--k, 1) * 1px); width: 100%; text-wrap: pretty; }
+    .break-words { overflow-wrap: anywhere; }
+    .fit > * + * { margin-top: calc(44 * var(--u)); }
+    [data-field]:empty { display: none; }
+    .fit > :has(> [data-field]:only-child:empty) { display: none; }
+    .t { font-size: calc(88 * var(--u)); font-weight: 800; line-height: 1.08; letter-spacing: -.02em; }
+    .p { font-size: calc(46 * var(--u)); font-weight: 500; line-height: 1.32; }
+    .pill { display: inline-block; font-size: calc(40 * var(--u)); font-weight: 700; line-height: 1.25; padding: .5em .85em; border-radius: .6em; background: var(--accent); color: var(--on-accent); }
+
+    .d-quote .mark { width: calc(150 * var(--u)); height: calc(108 * var(--u)); }
+    .d-quote .mark path { fill: var(--accent); }
+    .d-quote .t { font-size: calc(84 * var(--u)); line-height: 1.16; font-weight: 700; }
+    .d-question .t { font-size: calc(104 * var(--u)); }
+    .d-cover .t { font-size: calc(124 * var(--u)); line-height: 1.03; }
+    .d-cover .p { font-size: calc(50 * var(--u)); }
+    .d-announcement .t { font-size: calc(112 * var(--u)); line-height: 1.04; }
+    .d-number .num { font-size: calc(330 * var(--u) * var(--n, 1)); font-weight: 800; line-height: .95; letter-spacing: -.04em; color: var(--accent-ink); white-space: nowrap; }
+    .d-number .num + * { margin-top: calc(20 * var(--u)); }
+    .d-number .t { font-size: calc(66 * var(--u)); }
+
+    .list { list-style: none; padding: 0; }
+    .list li { display: grid; grid-template-columns: calc(74 * var(--u)) 1fr; gap: calc(30 * var(--u)); align-items: start; }
+    .list li + li { margin-top: calc(30 * var(--u)); }
+    .list [data-field] { font-size: calc(47 * var(--u)); font-weight: 600; line-height: 1.25; padding-top: .25em; }
+    .chip { display: grid; place-items: center; width: calc(74 * var(--u)); height: calc(74 * var(--u)); border-radius: 50%; background: var(--accent); }
+    .chip b { font-size: calc(42 * var(--u)); line-height: 1; color: var(--on-accent); }
+    .box { border-radius: calc(20 * var(--u)); }
+    .box svg { width: calc(44 * var(--u)); height: calc(44 * var(--u)); }
+    .box path { fill: none; stroke: var(--on-accent); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+
+    .panels { display: grid; gap: calc(30 * var(--u)); }
+    .panel { padding: calc(46 * var(--u)); border-radius: calc(34 * var(--u)); background: var(--deep); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 24%, transparent); }
+    .panel h2 { font-size: calc(42 * var(--u)); font-weight: 800; line-height: 1.2; margin-bottom: .45em; }
+    .panel [data-field] { font-size: calc(50 * var(--u)); font-weight: 600; line-height: 1.24; }
+    .panel [data-field] + [data-field] { margin-top: .55em; }
+    .panel.good { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+    .s-link .panels { grid-template-columns: 1fr 1fr; }
+
+    .foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 32px; font-size: 32px; line-height: 1.25; font-weight: 600; }
+    .who { display: flex; align-items: center; gap: 22px; min-width: 0; }
+    .tile { flex: 0 0 auto; width: 76px; height: 76px; padding: 10px; border-radius: 18px; }
+    .tile img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .s-link .foot { font-size: 26px; }
+    .s-link .tile { width: 58px; height: 58px; }
+    .where { flex: 0 0 auto; font-weight: 500; }
+    .go { display: inline-flex; align-items: center; gap: 18px; font-weight: 700; }
+    .go svg { width: 46px; height: 46px; }
+    .go path { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* In the editor an empty optional line shows what could go there; a drawn picture never does. */
+    .editing [data-field] { cursor: text; outline: 3px dashed transparent; outline-offset: 10px; border-radius: 6px; }
+    .editing [data-field]:hover, .editing [data-field]:focus { outline-color: currentColor; }
+    .editing [data-field]:empty { display: block; }
+    .editing .pill[data-field]:empty { display: inline-block; }
+    .editing .fit > :has(> [data-field]:only-child:empty) { display: block; }
+    .editing [data-field]:empty::before { content: attr(data-hint); opacity: .6; }
+</style>
+</head>
+{% macro text(slide, number, key, class='', tag='div', line=none) -%}
+{% set field = designs[slide.design].fields[key] %}
+{% set value = slide.fields[key] if line is none else slide.fields[key][line] %}
+<{{ tag }} class="{{ class }}" data-field="{{ number }}.{{ key }}{% if line is not none %}.{{ line }}{% endif %}" data-hint="{{ field.label }}" data-limit="{{ field.limit }}">{{ value }}</{{ tag }}>
+{%- endmacro %}
+{% macro lines(slide, number, key) %}
+{% for _ in slide.fields[key] %}{{ text(slide, number, key, line=loop.index0) }}{% endfor %}
+{% endmacro %}
+<body>
+{% for slide in slides %}
+{% set n = loop.index0 %}
+{% set f = slide.fields %}
+<section class="stage d-{{ slide.design }} s-{{ size }}{% if photo %} has-photo{% endif %}">
+    {% if photo %}<img class="photo" src="{{ photo }}" alt=""><div class="veil"></div>{% endif %}
+    <div class="body"><div class="fit">
+    {% if slide.design == 'quote' %}
+        <svg class="mark" viewBox="0 0 50 36" aria-hidden="true"><path d="M0 36V20C0 8 7 1 20 0v7c-6 1-9 4-9 9h9v20zM29 36V20C29 8 36 1 49 0v7c-6 1-9 4-9 9h9v20z"/></svg>
+        {{ text(slide, n, 'quote', 't') }}
+    {% elif slide.design in ['tips', 'checklist'] %}
+        {{ text(slide, n, 'title', 't') }}
+        <ol class="list">
+        {% for _ in f['items'] %}
+            <li>{% if slide.design == 'tips' %}<span class="chip"><b>{{ loop.index }}</b></span>
+                {% else %}<span class="chip box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l5 5L20 6"/></svg></span>{% endif %}
+                {{ text(slide, n, 'items', line=loop.index0) }}</li>
+        {% endfor %}
+        </ol>
+    {% elif slide.design == 'number' %}
+        {{ text(slide, n, 'number', 'num') }}
+        {{ text(slide, n, 'label', 't') }}
+        {{ text(slide, n, 'note', 'p') }}
+    {% elif slide.design == 'question' %}
+        {{ text(slide, n, 'question', 't') }}
+        <div>{{ text(slide, n, 'prompt', 'pill', 'span') }}</div>
+    {% elif slide.design == 'myth' %}
+        <div class="panels">
+            <div class="panel"><h2>Myth</h2>{{ text(slide, n, 'myth') }}</div>
+            <div class="panel good"><h2>Fact</h2>{{ text(slide, n, 'fact') }}</div>
+        </div>
+    {% elif slide.design == 'before_after' %}
+        {{ text(slide, n, 'title', 't') }}
+        <div class="panels">
+            <div class="panel"><h2>Before</h2>{{ lines(slide, n, 'before') }}</div>
+            <div class="panel good"><h2>After</h2>{{ lines(slide, n, 'after') }}</div>
+        </div>
+    {% elif slide.design == 'announcement' %}
+        <div>{{ text(slide, n, 'kicker', 'pill', 'span') }}</div>
+        {{ text(slide, n, 'title', 't') }}
+        {{ text(slide, n, 'detail', 'p') }}
+        <div>{{ text(slide, n, 'action', 'pill', 'span') }}</div>
+    {% elif slide.design == 'cover' %}
+        {{ text(slide, n, 'title', 't') }}
+        {{ text(slide, n, 'subtitle', 'p') }}
+    {% elif slide.design == 'slide' %}
+        <span class="chip"><b>{{ n }}</b></span>
+        {{ text(slide, n, 'title', 't') }}
+        {{ text(slide, n, 'text', 'p') }}
+    {% elif slide.design == 'closing' %}
+        {{ text(slide, n, 'title', 't') }}
+        {{ text(slide, n, 'text', 'p') }}
+        <div>{{ text(slide, n, 'action', 'pill', 'span') }}</div>
+    {% endif %}
+    </div></div>
+    <div class="foot">
+        <div class="who">
+            {% if logo %}<span class="tile" style="background: {{ logo.tile }}"><img src="{{ logo.src }}" alt=""></span>{% endif %}
+            <span>{{ brand_name }}</span>
+        </div>
+        {% if slide.design in ['cover', 'slide'] %}<span class="go">{% if slide.design == 'cover' %}Swipe{% endif %} <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg></span>
+        {% elif site and size != 'story' %}<span class="where">{{ site }}</span>{% endif %}
+    </div>
+</section>
+{% endfor %}
+</body>
+</html>

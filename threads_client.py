@@ -497,6 +497,140 @@ class ThreadsClient:
             poll_interval=VIDEO_POLL_INTERVAL,
         )
 
+    def publish_carousel_post(self, access_token: str, text: str, slides: list) -> dict:
+        """Publish 2 to 20 pictures as one Threads post.
+
+        ``slides`` are ``{"url", "alt"}``; each url must be publicly reachable. Every
+        picture gets a container of its own first, so one Threads cannot use fails
+        the post before anything is live.
+        """
+        if len(text) > 500:
+            text = text[:497] + "..."
+            logger.warning("Threads post truncated to 500 characters")
+        children = []
+        try:
+            for number, slide in enumerate(slides, start=1):
+                container_id, failure = self._ready_container(
+                    access_token,
+                    {"media_type": "IMAGE", "image_url": slide["url"], "is_carousel_item": "true",
+                     "access_token": access_token},
+                    label=f"Slide {number}", max_retries=30, poll_interval=1.0)
+                if failure:
+                    return failure
+                children.append(container_id)
+        except requests.RequestException as e:
+            logger.error("Threads carousel request failed: %s", e)
+            return {"success": False, "error": {"message": str(e)}}
+        return self._publish_media_container(
+            access_token,
+            {"text": text, "media_type": "CAROUSEL", "children": ",".join(children), "access_token": access_token},
+            label="Carousel", max_retries=60, poll_interval=1.0)
+
+    def _ready_container(
+        self,
+        access_token: str,
+        params: dict,
+        *,
+        label: str,
+        max_retries: int,
+        poll_interval: float,
+    ) -> tuple:
+        """Create a media container and wait for FINISHED: ``(container id, failure)``.
+
+        One of the two is None. ``label`` only words the error messages. Raises
+        what ``requests`` raises.
+        """
+        label_lower = label.lower()
+        # Step 1: Create media container
+        response = requests.post(
+            f"{THREADS_API_HOST}/me/threads",
+            params=params,
+            timeout=30,
+        )
+
+        if response.status_code != 200:
+            error_data = {}
+            try:
+                error_data = response.json()
+            except Exception:
+                error_data = {"raw": response.text}
+            logger.error(
+                "Threads %s container creation failed: %s - %s",
+                label_lower,
+                response.status_code,
+                error_data,
+            )
+            return None, {
+                "success": False,
+                "status_code": response.status_code,
+                "error": error_data,
+            }
+
+        container_data = response.json()
+        container_id = container_data.get("id")
+
+        if not container_id:
+            return None, {
+                "success": False,
+                "error": {"message": "No container ID returned"},
+            }
+
+        # Step 2: Poll container status until FINISHED
+        for attempt in range(max_retries):
+            status_params = {
+                "fields": "status,error_message",
+                "access_token": access_token,
+            }
+            status_response = requests.get(
+                f"{THREADS_API_HOST}/{container_id}",
+                params=status_params,
+                timeout=10,
+            )
+
+            if status_response.status_code == 200:
+                status_data = status_response.json()
+                container_status = status_data.get("status")
+
+                if container_status == "FINISHED":
+                    logger.debug("%s container %s is ready (attempt %d)", label, container_id, attempt + 1)
+                    break
+                elif container_status == "ERROR":
+                    error_msg = status_data.get("error_message", f"{label} container processing failed")
+                    logger.error("%s container %s failed: %s", label, container_id, error_msg)
+                    return None, {
+                        "success": False,
+                        "error": {"message": error_msg},
+                        # A file Threads has rejected will be rejected again.
+                        "guard_error": label == "Video",
+                    }
+                elif container_status == "EXPIRED":
+                    logger.error("%s container %s expired", label, container_id)
+                    return None, {
+                        "success": False,
+                        "error": {"message": "Container expired before publishing"},
+                    }
+                elif container_status == "PUBLISHED":
+                    logger.warning("%s container %s already published", label, container_id)
+                    return None, {
+                        "success": False,
+                        "error": {"message": "Container already published"},
+                    }
+                else:
+                    # IN_PROGRESS or other status, wait and retry
+                    logger.debug("%s container %s status: %s, waiting...", label, container_id, container_status)
+                    _sleep(poll_interval)
+            else:
+                logger.warning("Failed to check %s container status: %s", label_lower, status_response.status_code)
+                _sleep(poll_interval)
+        else:
+            # Exhausted retries
+            logger.error("%s container %s not ready after %d attempts", label, container_id, max_retries)
+            return None, {
+                "success": False,
+                "error": {"message": f"{label} processing timed out"},
+            }
+        return container_id, None
+
     def _publish_media_container(
         self,
         access_token: str,
@@ -508,100 +642,16 @@ class ThreadsClient:
     ) -> dict:
         """Create a media container, wait for FINISHED, then publish it.
 
-        The three-step Threads flow shared by image and video posts. ``label``
-        only words the error messages; ``max_retries`` and ``poll_interval``
+        The three-step Threads flow shared by image, video and carousel posts.
+        ``label`` only words the error messages; ``max_retries`` and ``poll_interval``
         are what differ, because a video takes far longer to process.
         """
         label_lower = label.lower()
         try:
-            # Step 1: Create media container
-            response = requests.post(
-                f"{THREADS_API_HOST}/me/threads",
-                params=params,
-                timeout=30,
-            )
-
-            if response.status_code != 200:
-                error_data = {}
-                try:
-                    error_data = response.json()
-                except Exception:
-                    error_data = {"raw": response.text}
-                logger.error(
-                    "Threads %s container creation failed: %s - %s",
-                    label_lower,
-                    response.status_code,
-                    error_data,
-                )
-                return {
-                    "success": False,
-                    "status_code": response.status_code,
-                    "error": error_data,
-                }
-
-            container_data = response.json()
-            container_id = container_data.get("id")
-
-            if not container_id:
-                return {
-                    "success": False,
-                    "error": {"message": "No container ID returned"},
-                }
-
-            # Step 2: Poll container status until FINISHED
-            for attempt in range(max_retries):
-                status_params = {
-                    "fields": "status,error_message",
-                    "access_token": access_token,
-                }
-                status_response = requests.get(
-                    f"{THREADS_API_HOST}/{container_id}",
-                    params=status_params,
-                    timeout=10,
-                )
-
-                if status_response.status_code == 200:
-                    status_data = status_response.json()
-                    container_status = status_data.get("status")
-
-                    if container_status == "FINISHED":
-                        logger.debug("%s container %s is ready (attempt %d)", label, container_id, attempt + 1)
-                        break
-                    elif container_status == "ERROR":
-                        error_msg = status_data.get("error_message", f"{label} container processing failed")
-                        logger.error("%s container %s failed: %s", label, container_id, error_msg)
-                        return {
-                            "success": False,
-                            "error": {"message": error_msg},
-                            # A file Threads has rejected will be rejected again.
-                            "guard_error": label == "Video",
-                        }
-                    elif container_status == "EXPIRED":
-                        logger.error("%s container %s expired", label, container_id)
-                        return {
-                            "success": False,
-                            "error": {"message": "Container expired before publishing"},
-                        }
-                    elif container_status == "PUBLISHED":
-                        logger.warning("%s container %s already published", label, container_id)
-                        return {
-                            "success": False,
-                            "error": {"message": "Container already published"},
-                        }
-                    else:
-                        # IN_PROGRESS or other status, wait and retry
-                        logger.debug("%s container %s status: %s, waiting...", label, container_id, container_status)
-                        _sleep(poll_interval)
-                else:
-                    logger.warning("Failed to check %s container status: %s", label_lower, status_response.status_code)
-                    _sleep(poll_interval)
-            else:
-                # Exhausted retries
-                logger.error("%s container %s not ready after %d attempts", label, container_id, max_retries)
-                return {
-                    "success": False,
-                    "error": {"message": f"{label} processing timed out"},
-                }
+            container_id, failure = self._ready_container(
+                access_token, params, label=label, max_retries=max_retries, poll_interval=poll_interval)
+            if failure:
+                return failure
 
             # Step 3: Publish the container
             publish_params = {

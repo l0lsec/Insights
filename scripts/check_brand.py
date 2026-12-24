@@ -599,7 +599,7 @@ def section_routes():
 
     # Every change needs the page's own script and a signed-in owner.
     posts = [r for r in web.app.url_map.iter_rules() if r.rule.startswith("/brand") and "POST" in r.methods]
-    check(len(posts) == 6, f"the Brand routes changed: {[r.rule for r in posts]}")
+    check(len(posts) == 7, f"the Brand routes changed: {[r.rule for r in posts]}")
     for rule in posts:
         url = rule.rule.replace("<int:brand_id>", str(gym))
         check(rig.client.post(url, data={}).status_code == 400, f"{url} answered a form from another site")

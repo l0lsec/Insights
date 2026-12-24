@@ -60,5 +60,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r "$RUNNER_TEMP/requirements-ci.txt"
 
+      # Graphics are drawn, measured and edited in the same browser the app uses.
+      - name: Install the drawing browser
+        run: python -m playwright install --with-deps --only-shell chromium
+
       - name: Run every gate
         run: python scripts/run_all_gates.py

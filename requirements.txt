@@ -12,6 +12,9 @@ beautifulsoup4>=4.12.0
 lxml>=5.0.0,<6.0.0
 Pillow>=10.0.0
 cloudinary>=1.36.0
+# Draws graphics and carousels with a headless browser. After installing it, run:
+#   python -m playwright install --only-shell chromium
+playwright>=1.50.0
 trafilatura>=1.6.0
 flasgger>=0.9.7
 # Outreach: phone numbers to E.164, and the time zones a number belongs to
