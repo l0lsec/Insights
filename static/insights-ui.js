@@ -555,6 +555,20 @@
         doc.addEventListener('click', onClick, true);
     }
 
+    /* ---------------------------------------------------------- nextHour */
+
+    /**
+     * Insights.nextHour() -> "2026-12-24T16:00", for a datetime-local input.
+     * The input reads its value as local time. toISOString() is UTC, so slicing
+     * that offers a time that is hours off.
+     */
+    function nextHour() {
+        var at = new Date();
+        at.setHours(at.getHours() + 1, 0, 0, 0);
+        function two(n) { return (n < 10 ? '0' : '') + n; }
+        return at.getFullYear() + '-' + two(at.getMonth() + 1) + '-' + two(at.getDate()) + 'T' + two(at.getHours()) + ':00';
+    }
+
     /* ------------------------------------------------------------ export */
 
     global.Insights = {
@@ -566,6 +580,7 @@
         fieldError: fieldError,
         deferred: deferred,
         done: done,
+        nextHour: nextHour,
         _flushPending: flushPending
     };
 

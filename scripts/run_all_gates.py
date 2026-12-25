@@ -184,6 +184,12 @@ ACCOUNT_JS_GATES = [
 # One script, one gate per claim, picked by argument. Fake clients, no keys; the
 # JavaScript ones lift the page's own functions and run them under node.
 QUEUE_GATES = [
+    ("check_schedule_times.py", "SCHEDULE_TIMES_OK",
+     "a time picked on Compose, Article or Schedule is the local time the post is due, and one that has passed is refused under the field",
+     ("times",)),
+    ("check_schedule_times.py", "UNSAVED_EDIT_OK",
+     "an edited post that fails to save keeps the new words and can be sent again",
+     ("edit",)),
     ("check_queue_groups.py", "QUEUE_GROUP_OK",
      "queue entries that are one post collapse; a different moment, copy, image, state or repost does not",
      ("group",)),

@@ -3281,14 +3281,21 @@ function autoSavePost(postId, element, postType) {
             showToast('Post updated!', 'success');
             if (postType === 'standalone') refreshYoutube(postId);
         } else {
-            element.textContent = originalContent;
-            showToast('Error: ' + data.error, 'error');
+            keepUnsavedEdit({ error: data.error });
         }
     })
-    .catch(error => {
-        element.textContent = originalContent;
-        showToast('Error saving: ' + error.message, 'error');
-    });
+    .catch(keepUnsavedEdit);
+
+    // What was typed stays in the post. The last saved text stays the one to
+    // compare with, so Retry, or leaving the post again, still sends the edit.
+    function keepUnsavedEdit(error) {
+        element.dataset.originalContent = originalContent;
+        element.dataset.editing = 'true';
+        Insights.toast(Insights.explain(error, 'Could not save your edit. Your text is still in the post.'), {
+            type: 'error',
+            action: { label: 'Retry', run: () => autoSavePost(postId, element, postType) }
+        });
+    }
 }
 
 function editPost(postId) {
@@ -6296,13 +6303,9 @@ function openScheduleModal(postId, postType, platform) {
     document.getElementById('schedule-post-type').value = postType;
     document.getElementById('schedule-platform').value = platform;
     
-    // Set default datetime to next hour
-    const now = new Date();
-    now.setHours(now.getHours() + 1);
-    now.setMinutes(0);
-    now.setSeconds(0);
-    const dateStr = now.toISOString().slice(0, 16);
-    document.getElementById('schedule-datetime').value = dateStr;
+    const when = document.getElementById('schedule-datetime');
+    when.value = Insights.nextHour();
+    Insights.fieldError(when, '');
     
     new bootstrap.Modal(document.getElementById('scheduleModal')).show();
 }
@@ -6339,6 +6342,8 @@ function schedulePost() {
                 : null;
             if (queueBtn) setChipQueuedUI(queueBtn, true, data.scheduled_for_display);
             recheckCardFilters(card);
+        } else if (data.field === 'scheduled_for') {
+            Insights.fieldError(document.getElementById('schedule-datetime'), data.error, { focus: true });
         } else {
             Insights.toast(Insights.explain({ error: data.error }, 'Could not schedule the post.'), 'error');
         }

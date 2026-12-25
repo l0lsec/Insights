@@ -2470,12 +2470,9 @@ function openEditModal(postId, currentScheduledFor, ids) {
         const minutes = String(dt.getMinutes()).padStart(2, '0');
         document.getElementById('edit-datetime').value = `${year}-${month}-${day}T${hours}:${minutes}`;
     } catch (e) {
-        // Fallback: set to 1 hour from now
-        const now = new Date();
-        now.setHours(now.getHours() + 1);
-        now.setMinutes(0);
-        document.getElementById('edit-datetime').value = now.toISOString().slice(0, 16);
+        document.getElementById('edit-datetime').value = Insights.nextHour();
     }
+    Insights.fieldError(document.getElementById('edit-datetime'), '');
     
     new bootstrap.Modal(document.getElementById('editModal')).show();
 }
@@ -2504,6 +2501,8 @@ function submitEdit() {
             Insights.toast('Post rescheduled for ' + data.scheduled_for_display + '.', 'success');
             // Redrawn in place, so the message stays on screen.
             refreshQueue();
+        } else if (data.field === 'scheduled_for') {
+            Insights.fieldError(document.getElementById('edit-datetime'), data.error, { focus: true });
         } else {
             Insights.toast(Insights.explain({ error: data.error }, 'Could not reschedule the post.'), 'error');
         }

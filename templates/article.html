@@ -742,19 +742,21 @@ function autoSavePost(postId, element, postType) {
             element.dataset.originalContent = newContent;
             Insights.toast('Post updated.', 'success');
         } else {
-            // Keep what was typed; it is not saved yet, so say so and offer Retry.
-            Insights.toast(Insights.explain({error: data.error}, 'Could not save your edit. Your text is still in the post.'), {
-                type: 'error',
-                action: { label: 'Retry', run: () => autoSavePost(postId, element, postType) }
-            });
+            keepUnsavedEdit({error: data.error});
         }
     })
-    .catch(error => {
+    .catch(keepUnsavedEdit);
+
+    // What was typed stays in the post. The last saved text stays the one to
+    // compare with, so Retry, or leaving the post again, still sends the edit.
+    function keepUnsavedEdit(error) {
+        element.dataset.originalContent = originalContent;
+        element.dataset.editing = 'true';
         Insights.toast(Insights.explain(error, 'Could not save your edit. Your text is still in the post.'), {
             type: 'error',
             action: { label: 'Retry', run: () => autoSavePost(postId, element, postType) }
         });
-    });
+    }
 }
 
 function toggleUsed(postId, btn) {
@@ -1906,12 +1908,9 @@ function openScheduleModal(postId, postType, platform) {
     const platformName = platform.charAt(0).toUpperCase() + platform.slice(1);
     document.getElementById('schedule-modal-title').textContent = `📅 Schedule ${platformName} Post`;
     
-    // Set default datetime to 1 hour from now
-    const now = new Date();
-    now.setHours(now.getHours() + 1);
-    now.setMinutes(0);
-    const localDatetime = now.toISOString().slice(0, 16);
-    document.getElementById('schedule-datetime').value = localDatetime;
+    const when = document.getElementById('schedule-datetime');
+    when.value = Insights.nextHour();
+    Insights.fieldError(when, '');
     
     new bootstrap.Modal(document.getElementById('scheduleModal')).show();
 }
@@ -1927,13 +1926,9 @@ function submitSchedule() {
         return;
     }
     
-    // Convert local datetime to UTC ISO string
-    const localDate = new Date(datetime);
-    const utcDatetime = localDate.toISOString();
-    
     const formData = new FormData();
     formData.append('post_type', postType);
-    formData.append('scheduled_for', utcDatetime);
+    formData.append('scheduled_for', datetime);
     formData.append('platform', platform);
     if (postType === 'social') {
         formData.append('social_post_id', postId);
@@ -1951,6 +1946,8 @@ function submitSchedule() {
             bootstrap.Modal.getInstance(document.getElementById('scheduleModal')).hide();
             const platformName = platform === 'twitter' ? 'X' : platform.charAt(0).toUpperCase() + platform.slice(1);
             Insights.toast(`Scheduled for ${new Date(datetime).toLocaleString()} on ${platformName}. It is on the Schedule page.`, 'success');
+        } else if (data.field === 'scheduled_for') {
+            Insights.fieldError(document.getElementById('schedule-datetime'), data.error, {focus: true});
         } else {
             Insights.toast(Insights.explain({error: data.error}, 'Could not schedule the post.'), 'error');
         }

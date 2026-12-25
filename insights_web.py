@@ -6427,6 +6427,25 @@ def youtube_disconnect():
 # ============================================================================
 
 
+def _chosen_time(raw: str) -> tuple[str | None, str | None]:
+    """A time picked in a schedule dialog, as (what the queue stores, what is wrong).
+
+    The queue compares times as text against this computer's clock, so what it
+    stores must be local time with no zone. A value that names a zone is
+    converted rather than stored as it came, or it would go out hours off.
+    """
+    try:
+        chosen = datetime.fromisoformat((raw or "").strip().replace("Z", "+00:00"))
+        if chosen.tzinfo is not None:
+            chosen = chosen.astimezone().replace(tzinfo=None)
+    except (ValueError, OverflowError, OSError):
+        return None, "That date and time could not be read. Pick it again."
+    # The picker has no seconds, so the current minute still counts as now.
+    if chosen <= datetime.now() - timedelta(minutes=1):
+        return None, "That time has already passed. Pick a later one."
+    return chosen.isoformat(timespec="seconds"), None
+
+
 @app.route('/schedule/add', methods=['POST'])
 def schedule_add():
     """Add a post to the schedule queue."""
@@ -6444,6 +6463,10 @@ def schedule_add():
             return jsonify({
                 "error": f"No time slots available for {platform}. Please add posting times in the Schedule settings."
             }), 400
+    else:
+        scheduled_for, problem = _chosen_time(scheduled_for)
+        if problem:
+            return jsonify({"error": problem, "field": "scheduled_for"}), 400
     
     if post_type == 'social' and not social_post_id:
         return jsonify({"error": "Social post ID is required"}), 400
@@ -7031,19 +7054,11 @@ def schedule_edit(scheduled_id: int):
     scheduled_for = request.form.get('scheduled_for', '').strip()
     
     if not scheduled_for:
-        return jsonify({"error": "Scheduled time is required"}), 400
+        return jsonify({"error": "Scheduled time is required", "field": "scheduled_for"}), 400
     
-    # Validate datetime format
-    try:
-        dt = datetime.fromisoformat(scheduled_for.replace('Z', '+00:00'))
-        # Ensure it's in the future (use local time for comparison since form uses local time)
-        # Allow a small buffer (1 minute) to avoid edge cases
-        if dt <= datetime.now() - timedelta(minutes=1):
-            return jsonify({"error": "Scheduled time must be in the future"}), 400
-        # Normalize to ISO format
-        scheduled_for = dt.isoformat(timespec="seconds")
-    except (ValueError, TypeError):
-        return jsonify({"error": "Invalid datetime format"}), 400
+    scheduled_for, problem = _chosen_time(scheduled_for)
+    if problem:
+        return jsonify({"error": problem, "field": "scheduled_for"}), 400
     
     # A row that stands for one post on several platforms sends its ids, so the
     # copies move together instead of splitting into two rows. Only ids that
@@ -12533,6 +12548,10 @@ def compose_add_to_queue(post_id: int):
     # Validate platform
     if platform not in SCHEDULABLE_PLATFORMS:
         return jsonify({"error": f"Platform {platform} does not support scheduling yet"}), 400
+    if scheduled_for:
+        scheduled_for, problem = _chosen_time(scheduled_for)
+        if problem:
+            return jsonify({"error": problem, "field": "scheduled_for"}), 400
     if platform == 'youtube' and _youtube_row_problem(post):
         return jsonify({"error": _youtube_row_problem(post)}), 400
 
