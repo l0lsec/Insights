@@ -34,7 +34,7 @@
       "button_no_type": 20,
       "icon_button_no_label": 12,
       "img_no_alt": 5,
-      "inline_hex_color": 51
+      "inline_hex_color": 50
     },
     "templates/facebook_configure.html": {
       "inline_hex_color": 10

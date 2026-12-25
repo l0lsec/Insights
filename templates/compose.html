@@ -29,6 +29,24 @@
         border-color: transparent;
     }
     
+    #sourceTypeTabs { gap: .5rem; align-items: center; }
+    #sourceTypeTabs.is-short .is-extra:not(:has(.active)) { display: none; }
+    .more-sources { min-height: var(--target-min); text-decoration: none; font-weight: 500; }
+
+    /* A part most posts do without: one line that says how it is set, opened to change it. */
+    .compose-more { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 1rem; }
+    .compose-more > summary {
+        display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .75rem;
+        min-height: 48px; padding: .5rem 2.5rem .5rem 1rem; position: relative; cursor: pointer; list-style: none; border-radius: var(--radius);
+    }
+    .compose-more > summary::-webkit-details-marker { display: none; }
+    .compose-more > summary::after { content: '▾'; position: absolute; right: 1rem; font-size: 1.1rem; color: var(--muted); }
+    .compose-more[open] > summary::after { content: '▴'; }
+    .compose-more > summary:hover { background: var(--canvas); }
+    .compose-more-body { padding: .75rem 1rem 1rem; }
+    #ai-provider-toggle { flex-wrap: wrap; }
+    .compose-more-body > :last-child { margin-bottom: 0 !important; }
+
     /* Platform checkbox boxes */
     .platform-checkbox-box {
         display: inline-flex;
@@ -90,6 +108,8 @@
     #generator-body.mode-manual .manual-only { display: grid; }
     #generator-body .manual-only .btn { width: 100%; }
     #generator-body.mode-manual .ai-only { display: none !important; }
+    /* A file brings its own platforms and words, so nothing below the tabs applies. */
+    #generator-body.mode-import #compose-rest { display: none; }
 
     /* Tone selector */
     .tone-option {
@@ -599,35 +619,17 @@
     </div>
     <div class="card-body position-relative" id="generator-body">
         <!-- Source Type Tabs -->
-        <ul class="nav nav-pills nav-pills-custom mb-4" id="sourceTypeTabs" role="tablist">
-            <li class="nav-item me-2" role="presentation">
+        <ul class="nav nav-pills nav-pills-custom is-short mb-4" id="sourceTypeTabs" role="tablist">
+            {# In the order they are used. The rest open from the last button, and one that
+               is in use always shows. #}
+            <li class="nav-item" role="presentation">
                 <button class="nav-link {% if not selected_source %}active{% endif %}" id="manual-tab" data-bs-toggle="pill" data-bs-target="#manual-content" type="button" role="tab">
                     ✍️ Write Manually
                 </button>
             </li>
-            <li class="nav-item me-2" role="presentation">
+            <li class="nav-item" role="presentation">
                 <button class="nav-link" id="freeform-tab" data-bs-toggle="pill" data-bs-target="#freeform-content" type="button" role="tab">
                     💡 Freeform Prompt
-                </button>
-            </li>
-            <li class="nav-item me-2" role="presentation">
-                <button class="nav-link" id="url-tab" data-bs-toggle="pill" data-bs-target="#url-content" type="button" role="tab">
-                    🔗 From URL
-                </button>
-            </li>
-            <li class="nav-item me-2" role="presentation">
-                <button class="nav-link" id="text-tab" data-bs-toggle="pill" data-bs-target="#text-content" type="button" role="tab">
-                    📝 From Text
-                </button>
-            </li>
-            <li class="nav-item me-2" role="presentation">
-                <button class="nav-link" id="image-tab" data-bs-toggle="pill" data-bs-target="#image-content" type="button" role="tab">
-                    📷 From Image(s)
-                </button>
-            </li>
-            <li class="nav-item me-2" role="presentation">
-                <button class="nav-link" id="file-tab" data-bs-toggle="pill" data-bs-target="#file-content" type="button" role="tab">
-                    📄 From File
                 </button>
             </li>
             <li class="nav-item" role="presentation">
@@ -641,32 +643,31 @@
                     📥 Import File
                 </button>
             </li>
+            <li class="nav-item is-extra" role="presentation">
+                <button class="nav-link" id="url-tab" data-bs-toggle="pill" data-bs-target="#url-content" type="button" role="tab">
+                    🔗 From URL
+                </button>
+            </li>
+            <li class="nav-item is-extra" role="presentation">
+                <button class="nav-link" id="text-tab" data-bs-toggle="pill" data-bs-target="#text-content" type="button" role="tab">
+                    📝 From Text
+                </button>
+            </li>
+            <li class="nav-item is-extra" role="presentation">
+                <button class="nav-link" id="image-tab" data-bs-toggle="pill" data-bs-target="#image-content" type="button" role="tab">
+                    📷 From Image(s)
+                </button>
+            </li>
+            <li class="nav-item is-extra" role="presentation">
+                <button class="nav-link" id="file-tab" data-bs-toggle="pill" data-bs-target="#file-content" type="button" role="tab">
+                    📄 From File
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="btn btn-link more-sources" id="more-sources-btn" aria-expanded="false" aria-controls="sourceTypeTabs">More ways ▾</button>
+            </li>
         </ul>
 
-        <!-- Shared AI Provider + Model selector (applies to all generation modes) -->
-        <div class="ai-only d-flex align-items-center flex-wrap mb-3 gap-2 p-2 rounded" style="background: #f8f9fa;">
-            <span class="fw-bold small">AI Provider:</span>
-            <div class="btn-group btn-group-sm" role="group" id="ai-provider-toggle">
-                <input type="radio" class="btn-check" name="aiProvider" id="provider-openai" value="openai" checked>
-                <label class="btn btn-outline-primary" for="provider-openai">OpenAI</label>
-                <input type="radio" class="btn-check" name="aiProvider" id="provider-anthropic" value="anthropic">
-                <label class="btn btn-outline-primary" for="provider-anthropic">Anthropic</label>
-                <input type="radio" class="btn-check" name="aiProvider" id="provider-subscription" value="subscription">
-                <label class="btn btn-outline-primary" for="provider-subscription" id="provider-subscription-label"
-                       title="Uses Claude Code or Codex signed in on this computer, so it counts against your Claude or ChatGPT plan instead of API credits">
-                    <span id="subscription-status-dot" class="me-1 text-muted" aria-hidden="true">●</span> My subscription
-                </label>
-                <input type="radio" class="btn-check" name="aiProvider" id="provider-local" value="local">
-                <label class="btn btn-outline-success" for="provider-local">
-                    <span id="ollama-status-dot" class="me-1">●</span> Local (Ollama)
-                </label>
-            </div>
-            <label for="model-select" class="fw-bold small mb-0 ms-2">Model:</label>
-            <select id="model-select" class="form-select form-select-sm" style="width:auto;"></select>
-            <span id="ollama-status-text" class="small text-muted ms-1"></span>
-            <span id="subscription-status-text" class="small ms-1 d-none" role="status" aria-live="polite"></span>
-        </div>
-        
         <!-- Tab Content -->
         <div class="tab-content" id="sourceTypeContent">
             <!-- Manual Tab: no model involved. Platforms, accounts and the image
@@ -866,7 +867,7 @@
                     <div class="form-text">
                         We read the text from your document and use it as source material to generate posts.
                         Long documents are automatically summarized (not truncated) so the whole file informs the posts.
-                        Add specific guidance in <strong>Additional Instructions</strong> below.
+                        Add specific guidance under <strong>Options</strong> below.
                     </div>
                 </div>
 
@@ -882,7 +883,7 @@
             <div class="tab-pane fade {% if selected_source %}show active{% endif %}" id="saved-content" role="tabpanel">
                 {% if saved_sources %}
                 <div class="mb-3">
-                    <label class="form-label fw-bold">Select a Saved Source</label>
+                    <label class="form-label fw-bold" for="saved-source-select">Saved source</label>
                     <select class="form-select" id="saved-source-select" onchange="onSourceSelected()">
                         <option value="">Choose a source...</option>
                         {% for source in saved_sources %}
@@ -890,6 +891,7 @@
                                 data-title="{{ source.title }}"
                                 data-description="{{ source.description }}"
                                 data-url="{{ source.url }}"
+                                data-used="{{ (source.last_used_at or source.created_at or '')[:10] }}"
                                 {% if selected_source and selected_source.id == source.id %}selected{% endif %}>
                             {{ source.title or source.url[:50] }}
                         </option>
@@ -952,6 +954,7 @@
             </div>
         </div>
         
+        <div id="compose-rest">
         <hr>
         
         <!-- Platform Selection -->
@@ -1031,142 +1034,171 @@
             </div>
         </div>
         
-        <!-- Bulk Image -->
-        <div class="mb-4">
-            <label class="form-label fw-bold">
-                🖼️ Image (Optional)
-            </label>
-            
-            <!-- Image Source Tabs -->
-            <ul class="nav nav-pills nav-fill mb-3" id="imageSourceTabs" role="tablist" style="font-size: 0.85rem;">
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link active py-2" id="image-upload-tab" data-bs-toggle="pill" data-bs-target="#image-upload-pane" type="button" role="tab">
-                        📁 Upload File
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link py-2" id="image-url-tab" data-bs-toggle="pill" data-bs-target="#image-url-pane" type="button" role="tab">
-                        🔗 From URL
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link py-2" id="image-library-tab" data-bs-toggle="pill" data-bs-target="#image-library-pane" type="button" role="tab" onclick="loadImageLibrary('bulk')">
-                        📚 From Library
-                    </button>
-                </li>
-            </ul>
-            
-            <div class="tab-content">
-                <!-- Upload File Tab -->
-                <div class="tab-pane fade show active" id="image-upload-pane" role="tabpanel">
-                    <div class="input-group">
-                        <input type="file" class="form-control" id="bulk-image-file" 
-                            accept="image/png,image/jpeg,image/jpg,image/gif,image/webp"
-                            onchange="handleImageFileSelect(this)">
-                        <button class="btn btn-outline-secondary" type="button" onclick="clearBulkImageFile()" title="Clear Image">
-                            ✕
+        {# What most posts do without, each on one line that says how it is set. #}
+        <details class="compose-more" id="compose-image">
+            <summary><span class="fw-bold">🖼️ Image</span> <span class="small text-muted" id="image-summary">None. Click to add one.</span></summary>
+            <!-- Bulk Image -->
+            <div class="compose-more-body">
+                <!-- Image Source Tabs -->
+                <ul class="nav nav-pills nav-fill mb-3" id="imageSourceTabs" role="tablist" style="font-size: 0.85rem;">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link active py-2" id="image-upload-tab" data-bs-toggle="pill" data-bs-target="#image-upload-pane" type="button" role="tab">
+                            📁 Upload File
                         </button>
-                    </div>
-                    <small class="text-muted">Upload an image from your computer (max 16MB)</small>
-                    <div id="upload-progress" class="mt-2 d-none">
-                        <div class="progress" style="height: 20px;">
-                            <div class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 100%">
-                                Uploading...
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link py-2" id="image-url-tab" data-bs-toggle="pill" data-bs-target="#image-url-pane" type="button" role="tab">
+                            🔗 From URL
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link py-2" id="image-library-tab" data-bs-toggle="pill" data-bs-target="#image-library-pane" type="button" role="tab" onclick="loadImageLibrary('bulk')">
+                            📚 From Library
+                        </button>
+                    </li>
+                </ul>
+                
+                <div class="tab-content">
+                    <!-- Upload File Tab -->
+                    <div class="tab-pane fade show active" id="image-upload-pane" role="tabpanel">
+                        <div class="input-group">
+                            <input type="file" class="form-control" id="bulk-image-file" 
+                                accept="image/png,image/jpeg,image/jpg,image/gif,image/webp"
+                                onchange="handleImageFileSelect(this)">
+                            <button class="btn btn-outline-secondary" type="button" onclick="clearBulkImageFile()" title="Clear Image">
+                                ✕
+                            </button>
+                        </div>
+                        <small class="text-muted">Upload an image from your computer (max 16MB)</small>
+                        <div id="upload-progress" class="mt-2 d-none">
+                            <div class="progress" style="height: 20px;">
+                                <div class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 100%">
+                                    Uploading...
+                                </div>
                             </div>
                         </div>
                     </div>
+                    
+                    <!-- URL Tab -->
+                    <div class="tab-pane fade" id="image-url-pane" role="tabpanel">
+                        <div class="input-group">
+                            <input type="url" data-check="url" class="form-control" id="bulk-image-url" 
+                                placeholder="https://example.com/image.jpg">
+                            <button class="btn btn-outline-secondary" type="button" onclick="previewBulkImage()" title="Preview Image">
+                                👁️
+                            </button>
+                            <button class="btn btn-outline-secondary" type="button" onclick="clearBulkImage()" title="Clear Image">
+                                ✕
+                            </button>
+                        </div>
+                        <small class="text-muted">Enter a public URL accessible by LinkedIn/Threads</small>
+                    </div>
+                    
+                    <!-- Library Tab -->
+                    <div class="tab-pane fade" id="image-library-pane" role="tabpanel">
+                        <div id="image-library-grid" class="d-flex flex-wrap gap-2" style="max-height: 200px; overflow-y: auto;">
+                        </div>
+                        <small class="text-muted mt-1 d-block">Click an image to select it</small>
+                    </div>
                 </div>
                 
-                <!-- URL Tab -->
-                <div class="tab-pane fade" id="image-url-pane" role="tabpanel">
-                    <div class="input-group">
-                        <input type="url" data-check="url" class="form-control" id="bulk-image-url" 
-                            placeholder="https://example.com/image.jpg">
-                        <button class="btn btn-outline-secondary" type="button" onclick="previewBulkImage()" title="Preview Image">
-                            👁️
-                        </button>
-                        <button class="btn btn-outline-secondary" type="button" onclick="clearBulkImage()" title="Clear Image">
-                            ✕
-                        </button>
-                    </div>
-                    <small class="text-muted">Enter a public URL accessible by LinkedIn/Threads</small>
+                <!-- Shared Preview Area -->
+                <div id="bulk-image-preview" class="mt-2 d-none">
+                    <img src="" alt="Image preview" class="img-thumbnail" style="max-height: 150px;">
+                    <span id="bulk-image-filename" class="ms-2 text-muted small"></span>
                 </div>
                 
-                <!-- Library Tab -->
-                <div class="tab-pane fade" id="image-library-pane" role="tabpanel">
-                    <div id="image-library-grid" class="d-flex flex-wrap gap-2" style="max-height: 200px; overflow-y: auto;">
-                    </div>
-                    <small class="text-muted mt-1 d-block">Click an image to select it</small>
-                </div>
+                <!-- Hidden field to store the final image URL (from upload or URL input) -->
+                <input type="hidden" id="final-image-url" value="">
             </div>
             
-            <!-- Shared Preview Area -->
-            <div id="bulk-image-preview" class="mt-2 d-none">
-                <img src="" alt="Image preview" class="img-thumbnail" style="max-height: 150px;">
-                <span id="bulk-image-filename" class="ms-2 text-muted small"></span>
-            </div>
-            
-            <!-- Hidden field to store the final image URL (from upload or URL input) -->
-            <input type="hidden" id="final-image-url" value="">
-        </div>
-        
-        <!-- Who is speaking: the ticked accounts decide, unless a brand is picked here -->
-        {% set who = brand_state() %}
-        {% from "partials/write_as.html" import write_as_options %}
-        <div class="mb-4 ai-only" id="write-as">
-            {% if who.brands %}
-            <label class="form-label fw-bold" for="brand-select">Write as</label>
-            <select class="form-select" id="brand-select" style="max-width: 26rem" aria-describedby="write-as-note">
-                {{ write_as_options(who, auto='Match the ticked accounts') }}
-            </select>
-            <div class="form-text" id="write-as-note" role="status"></div>
-            {% else %}
-            <p class="text-muted mb-0">Drafts do not know your business yet.
-                <a href="{{ url_for('brand_page') }}">Set up your brand</a> and each one starts from who you are and how you sound.</p>
-            {% endif %}
-        </div>
+        </details>
 
-        <!-- Tone Selection -->
-        <div class="mb-4 ai-only">
-            <label class="form-label fw-bold mb-3">Tone & Style</label>
-            <div class="d-flex flex-wrap gap-2">
-                <label class="tone-option selected" data-tone="professional">
-                    <input type="radio" name="tone" value="professional" class="d-none" checked>
-                    👔 Professional
-                </label>
-                <label class="tone-option" data-tone="casual">
-                    <input type="radio" name="tone" value="casual" class="d-none">
-                    😊 Casual
-                </label>
-                <label class="tone-option" data-tone="witty">
-                    <input type="radio" name="tone" value="witty" class="d-none">
-                    😄 Witty
-                </label>
-                <label class="tone-option" data-tone="educational">
-                    <input type="radio" name="tone" value="educational" class="d-none">
-                    📚 Educational
-                </label>
-                <label class="tone-option" data-tone="promotional">
-                    <input type="radio" name="tone" value="promotional" class="d-none">
-                    📣 Promotional
-                </label>
-            </div>
-        </div>
-        
-        <!-- Additional Context -->
-        <div class="mb-4 ai-only">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-                <label class="form-label fw-bold mb-0" for="extra-context">Additional Instructions (optional)</label>
-                <div class="btn-group btn-group-sm" role="group" aria-label="Prompt library">
-                    <button type="button" class="btn btn-outline-primary" onclick="openPromptLibrary('extra-context')" title="Browse and insert saved prompts or starter templates">📚 Library</button>
-                    <button type="button" class="btn btn-outline-secondary" onclick="savePromptToLibrary('extra-context')" title="Save this text as a reusable prompt">💾 Save</button>
+        <details class="compose-more ai-only" id="compose-options">
+            <summary><span class="fw-bold">⚙️ Options</span> <span class="small text-muted" id="options-summary"></span></summary>
+            <div class="compose-more-body">
+                <!-- Who is speaking: the ticked accounts decide, unless a brand is picked here -->
+                {% set who = brand_state() %}
+                {% from "partials/write_as.html" import write_as_options %}
+                <div class="mb-4 ai-only" id="write-as">
+                    {% if who.brands %}
+                    <label class="form-label fw-bold" for="brand-select">Write as</label>
+                    <select class="form-select" id="brand-select" style="max-width: 26rem" aria-describedby="write-as-note">
+                        {{ write_as_options(who, auto='Match the ticked accounts') }}
+                    </select>
+                    <div class="form-text" id="write-as-note" role="status"></div>
+                    {% else %}
+                    <p class="text-muted mb-0">Drafts do not know your business yet.
+                        <a href="{{ url_for('brand_page') }}">Set up your brand</a> and each one starts from who you are and how you sound.</p>
+                    {% endif %}
+                </div>
+
+                <!-- Tone Selection -->
+                <div class="mb-4 ai-only">
+                    <label class="form-label fw-bold mb-3">Tone & Style</label>
+                    <div class="d-flex flex-wrap gap-2">
+                        <label class="tone-option selected" data-tone="professional">
+                            <input type="radio" name="tone" value="professional" class="d-none" checked>
+                            👔 Professional
+                        </label>
+                        <label class="tone-option" data-tone="casual">
+                            <input type="radio" name="tone" value="casual" class="d-none">
+                            😊 Casual
+                        </label>
+                        <label class="tone-option" data-tone="witty">
+                            <input type="radio" name="tone" value="witty" class="d-none">
+                            😄 Witty
+                        </label>
+                        <label class="tone-option" data-tone="educational">
+                            <input type="radio" name="tone" value="educational" class="d-none">
+                            📚 Educational
+                        </label>
+                        <label class="tone-option" data-tone="promotional">
+                            <input type="radio" name="tone" value="promotional" class="d-none">
+                            📣 Promotional
+                        </label>
+                    </div>
+                </div>
+                
+                <!-- Additional Context -->
+                <div class="mb-4 ai-only">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <label class="form-label fw-bold mb-0" for="extra-context">Extra instructions</label>
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Prompt library">
+                            <button type="button" class="btn btn-outline-primary" onclick="openPromptLibrary('extra-context')" title="Browse and insert saved prompts or starter templates">📚 Library</button>
+                            <button type="button" class="btn btn-outline-secondary" onclick="savePromptToLibrary('extra-context')" title="Save this text as a reusable prompt">💾 Save</button>
+                        </div>
+                    </div>
+                    <textarea class="form-control" id="extra-context" rows="2"
+                        placeholder="Anything else to follow: an audience, a point to make, hashtags to include."></textarea>
+                </div>
+                
+                <!-- Shared AI Provider + Model selector (applies to all generation modes) -->
+                <div class="ai-only d-flex align-items-center flex-wrap gap-2">
+                    <span class="fw-bold small">AI Provider:</span>
+                    <div class="btn-group btn-group-sm" role="group" id="ai-provider-toggle">
+                        <input type="radio" class="btn-check" name="aiProvider" id="provider-openai" value="openai" checked>
+                        <label class="btn btn-outline-primary" for="provider-openai">OpenAI</label>
+                        <input type="radio" class="btn-check" name="aiProvider" id="provider-anthropic" value="anthropic">
+                        <label class="btn btn-outline-primary" for="provider-anthropic">Anthropic</label>
+                        <input type="radio" class="btn-check" name="aiProvider" id="provider-subscription" value="subscription">
+                        <label class="btn btn-outline-primary" for="provider-subscription" id="provider-subscription-label"
+                               title="Uses Claude Code or Codex signed in on this computer, so it counts against your Claude or ChatGPT plan instead of API credits">
+                            <span id="subscription-status-dot" class="me-1 text-muted" aria-hidden="true">●</span> My subscription
+                        </label>
+                        <input type="radio" class="btn-check" name="aiProvider" id="provider-local" value="local">
+                        <label class="btn btn-outline-success" for="provider-local">
+                            <span id="ollama-status-dot" class="me-1">●</span> Local (Ollama)
+                        </label>
+                    </div>
+                    <label for="model-select" class="fw-bold small mb-0 ms-2">Model:</label>
+                    <select id="model-select" class="form-select form-select-sm" style="width:auto;"></select>
+                    <span id="ollama-status-text" class="small text-muted ms-1"></span>
+                    <span id="subscription-status-text" class="small ms-1 d-none" role="status" aria-live="polite"></span>
                 </div>
             </div>
-            <textarea class="form-control" id="extra-context" rows="2"
-                placeholder="Add any specific instructions, tone preferences, target audience details, key points to emphasize, or hashtags to include... or click 📚 Library to insert a saved prompt or starter template."></textarea>
-            <small class="text-muted">Works with every tab, including From URL and From Saved Source. This context is added to the AI prompt to guide generation.</small>
-        </div>
-        
+        </details>
+
         <!-- Save Button (manual tab) -->
         <div class="manual-only">
             <button type="button" class="btn btn-lg btn-success" id="manual-save-btn" onclick="saveManualPost()">
@@ -1183,6 +1215,8 @@
             </button>
         </div>
         
+        </div>
+
         <!-- Loading Overlay -->
         <div class="generating-overlay d-none" id="generating-overlay">
             <div id="generating-steps"></div>
@@ -2531,6 +2565,7 @@ const SOURCE_TAB_KEY = 'compose.sourceTab';
 function applyGeneratorMode() {
     const manual = getActiveSourceType() === 'manual';
     document.getElementById('generator-body').classList.toggle('mode-manual', manual);
+    document.getElementById('generator-body').classList.toggle('mode-import', getActiveSourceType() === 'import');
     if (manual) updateManualComposerCount();
 }
 
@@ -2743,6 +2778,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     applyGeneratorMode();
 });
+
+/* ── What is folded away, and what its line says ─────────── */
+const OPTIONS_KEY = 'compose.optionsOpen';
+const PROVIDER_LABELS = { openai: 'OpenAI', anthropic: 'Anthropic', subscription: 'My subscription', local: 'Local' };
+
+// "Professional tone, as Acme, gpt-6 on OpenAI": what Generate will use, so
+// nothing that matters is out of sight while Options is closed.
+function optionsSummary() {
+    const tone = document.querySelector('.tone-option.selected')?.dataset.tone || 'professional';
+    const speaker = currentSpeaker();
+    const model = document.getElementById('model-select')?.value;
+    const provider = PROVIDER_LABELS[currentProviderChoice()] || currentProviderChoice();
+    const words = [tone[0].toUpperCase() + tone.slice(1) + ' tone',
+        speaker?.clash ? 'choose who is speaking' : speaker?.brand ? `as ${speaker.brand.name}` : 'no brand',
+        model ? `${model} on ${provider}` : provider];
+    if (document.getElementById('extra-context').value.trim()) words.push('extra instructions');
+    return words.join(', ');
+}
+
+function refreshFolds() {
+    const line = document.getElementById('options-summary'), words = optionsSummary();
+    if (line.textContent !== words) line.textContent = words;
+    // Two brands is a question only the owner can answer, so it is not left folded.
+    if (currentSpeaker()?.clash) document.getElementById('compose-options').open = true;
+    const added = !document.getElementById('bulk-image-preview').classList.contains('d-none');
+    const image = added ? 'Added.' : 'None. Click to add one.';
+    const imageLine = document.getElementById('image-summary');
+    if (imageLine.textContent !== image) imageLine.textContent = image;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const body = document.getElementById('generator-body'), options = document.getElementById('compose-options');
+    const soon = () => setTimeout(refreshFolds, 0);   // after the control's own handler
+    ['click', 'change', 'input'].forEach(type => body.addEventListener(type, soon));
+    // Set by scripts, not by a click: the models of a provider, and a picture that finished loading.
+    const watcher = new MutationObserver(refreshFolds);
+    watcher.observe(document.getElementById('model-select'), { childList: true });
+    watcher.observe(document.getElementById('bulk-image-preview'), { attributes: true, attributeFilter: ['class'] });
+    // Someone who opens Options once usually wants it: it stays the way it was left.
+    try { options.open = localStorage.getItem(OPTIONS_KEY) === '1'; } catch (e) { /* private mode */ }
+    options.querySelector('summary').addEventListener('click', () => {
+        try { localStorage.setItem(OPTIONS_KEY, options.open ? '0' : '1'); } catch (e) { /* private mode */ }
+    });
+    refreshFolds();
+
+    const tabs = document.getElementById('sourceTypeTabs'), more = document.getElementById('more-sources-btn');
+    const showAll = all => {
+        tabs.classList.toggle('is-short', !all);
+        more.setAttribute('aria-expanded', String(all));
+        more.textContent = all ? 'Fewer ▴' : 'More ways ▾';
+    };
+    more.addEventListener('click', () => showAll(tabs.classList.contains('is-short')));
+    tabs.addEventListener('shown.bs.tab', () => showAll(false));
+
+    Insights.picker(document.getElementById('saved-source-select'), {
+        placeholder: 'Search by title, address or description',
+        about: option => [option.dataset.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0],
+            option.dataset.used ? `last used ${option.dataset.used}` : ''].filter(Boolean).join(', '),
+        search: option => `${option.dataset.url} ${option.dataset.description}`,
+        none: words => /^\S+\.\S{2,}$/.test(words) ? { label: `Not saved yet. Use ${words} as a new page`, run: () => useAddress(words) } : null,
+    });
+});
+
+// An address typed into the saved sources that is not one of them: open it as a new page.
+function useAddress(address) {
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('url-tab')).show();
+    const input = document.getElementById('url-input');
+    input.value = address;
+    Insights.check(input);
+    input.focus();
+}
 
 /* ── Image tab: file handling ────────────────────────────── */
 const _imageFiles = [];
@@ -9732,7 +9838,7 @@ function importFile() {
         'freeform-input': 'Topic or Prompt',
         'image-prompt': 'Image Focus / Prompt',
         'text-input': 'Text Content',
-        'extra-context': 'Additional Instructions',
+        'extra-context': 'Extra instructions',
     };
 
     function updateTargetNote() {

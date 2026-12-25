@@ -9,6 +9,7 @@ One section per claim, picked by argument, each printing its own token:
     fields    addresses, times and lengths are checked as they are typed
     skeletons what loads late shows its shape, and a failure takes its place
     drafts    Generate starts small, says the total, and remembers the last choice
+    form      Compose shows the essentials, and its folded parts say how they are set
 
 The model and the platforms are answered from this file; nothing is fetched,
 posted or billed. Page functions are lifted from the rendered pages and run under
@@ -365,10 +366,62 @@ console.log(JSON.stringify(seen));""".replace("CODE", json.dumps(code)))
     print("drafts: 3 for each connected platform to begin with, the total on the button, and the last set that was made after that")
 
 
+# ── form ────────────────────────────────────────────────────────────────────
+
+def section_form():
+    _database, client, source, _ids = pages()
+    html = client.get("/compose").get_data(as_text=True)
+    tabs = html[html.index('id="sourceTypeTabs"'):html.index('id="more-sources-btn"')]
+    order = [(name, "is-extra" in kind) for kind, name in re.findall(r'<li class="nav-item([^"]*)".*?id="(\w+)-tab"', tabs, re.S)]
+    check(order == [("manual", False), ("freeform", False), ("saved", False), ("import", False),
+                    ("url", True), ("text", True), ("image", True), ("file", True)], f"four in view, all eight there: {order}")
+    check(".is-extra:not(:has(.active))" in html, "a tab in use must show, folded or not")
+
+    form = html[html.index('id="generator-body"'):html.index('id="generating-overlay"')]
+    image = form[form.index('id="compose-image"'):form.index("</details>", form.index('id="compose-image"'))]
+    options = form[form.index('id="compose-options"'):form.index("</details>", form.index('id="compose-options"'))]
+    for part, inside, ids in (("Image", image, ("bulk-image-file", "bulk-image-url", "image-library-grid", "final-image-url", "bulk-image-preview")),
+                              ("Options", options, ("write-as", "extra-context", "ai-provider-toggle", "model-select", "ollama-status-text", "subscription-status-text"))):
+        for ident in ids:
+            check(form.count(f'id="{ident}"') == 1 and f'id="{ident}"' in inside, f"{ident} must be once, under {part}")
+    check(options.count('name="tone"') == 5 and not re.search(r"<details[^>]*\bopen\b", form), "the tones, folded")
+    shown = form.replace(image, "").replace(options, "")
+    for ident in ("platform-checkboxes", "posts-per-platform", "generate-btn", "manual-save-btn", "saved-source-select"):
+        check(f'id="{ident}"' in shown or ident == "saved-source-select", f"{ident} is folded away")
+    check('id="compose-options"' in form and "ai-only" in form[form.index('id="compose-options"') - 60:form.index('id="compose-options"')], "writing by hand has no options")
+    rest = form[form.index('id="compose-rest"'):]
+    check(all(f'id="{i}"' in rest for i in ("platform-checkboxes", "compose-image", "compose-options", "generate-btn"))
+          and "mode-import #compose-rest { display: none; }" in html, "Import shows controls it does not use")
+
+    out = run_node(f"""{lift(source['compose'], 'optionsSummary', 'refreshFolds', 'applyGeneratorMode')}
+const PROVIDER_LABELS = {{ openai: 'OpenAI', subscription: 'My subscription' }};
+let tone = 'professional', speaker = {{ brand: {{ name: 'Acme' }}, clash: false }}, provider = 'openai', source = 'import', hidden = true;
+document.querySelector = () => ({{ dataset: {{ tone }} }});
+const currentSpeaker = () => speaker, currentProviderChoice = () => provider, getActiveSourceType = () => source, updateManualComposerCount = () => {{}};
+node('model-select').value = 'gpt-6'; node('bulk-image-preview').classList = {{ contains: () => hidden }};
+const modes = {{}}; node('generator-body').classList = {{ toggle: (c, on) => {{ modes[c] = on; }} }};
+const seen = [], look = () => {{ refreshFolds(); seen.push([node('options-summary').textContent, node('image-summary').textContent, !!node('compose-options').open]); }};
+look(); tone = 'witty'; speaker = null; node('extra-context').value = 'Mention the sale'; hidden = false; look();
+speaker = {{ brand: null, clash: true }}; provider = 'subscription'; node('model-select').value = ''; look();
+applyGeneratorMode(); console.log(JSON.stringify({{ seen, modes }}));""")
+    check(out["seen"][0] == ["Professional tone, as Acme, gpt-6 on OpenAI", "None. Click to add one.", False], f"{out['seen'][0]}")
+    check(out["seen"][1] == ["Witty tone, no brand, gpt-6 on OpenAI, extra instructions", "Added.", False], f"{out['seen'][1]}")
+    check(out["seen"][2][0].startswith("Witty tone, choose who is speaking, My subscription") and out["seen"][2][2],
+          f"two brands is a question, so Options opens: {out['seen'][2]}")
+    check(out["modes"] == {"mode-manual": False, "mode-import": True}, f"{out['modes']}")
+
+    check("Insights.picker(document.getElementById('saved-source-select')" in source["compose"], "the saved sources lost their search")
+    _db = _database.add_url_source("https://acme.example/a", "A page", "About it", "body")
+    listed = client.get("/sources").get_data(as_text=True)
+    check('id="source-search"' in listed and "Insights.matcher(" in listed and 'id="source-found"' in listed, "the Sources page lost its search")
+    check(re.search(r'<option value="\d+"[^>]*data-url="https://acme.example/a"[^>]*data-used="\d{4}-', client.get("/compose").get_data(as_text=True), re.S), "a source has nothing to tell it apart by")
+    print("form: four ways in view, image and options on one line each that says how they are set, two brands opens them, sources can be searched")
+
+
 SECTIONS = {"buttons": (section_buttons, "FEEDBACK_BUTTONS_OK"), "undone": (section_undone, "FEEDBACK_UNDONE_OK"),
             "generate": (section_generate, "FEEDBACK_GENERATE_OK"), "bulk": (section_bulk, "FEEDBACK_BULK_OK"),
             "fields": (section_fields, "FEEDBACK_FIELDS_OK"), "skeletons": (section_skeletons, "FEEDBACK_SKELETONS_OK"),
-            "drafts": (section_drafts, "FEEDBACK_DRAFTS_OK")}
+            "drafts": (section_drafts, "FEEDBACK_DRAFTS_OK"), "form": (section_form, "FEEDBACK_FORM_OK")}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in SECTIONS:

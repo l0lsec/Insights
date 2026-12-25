@@ -37,8 +37,9 @@ class Node_ {
   }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); }
-  dispatch(type) {
-    const event = { type, target: this, preventDefault() {}, stopPropagation() {} };
+  dispatchEvent(event) { this.dispatch(event.type); }
+  dispatch(type, more) {
+    const event = Object.assign({ type, target: this, preventDefault() {}, stopPropagation() {} }, more);
     (this.listeners[type] || []).slice().forEach(fn => fn.call(this, event));
   }
   get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
@@ -105,7 +106,7 @@ function makeDocument() {
   doc.activeElement = doc.body;
   doc.listeners = {};
   doc.addEventListener = (type, fn, capture) => { (doc.listeners[type] = doc.listeners[type] || []).push(fn); };
-  doc.querySelector = () => null;
+  doc.querySelector = sel => { const m = /^label\[for="([\w-]+)"\]$/.exec(sel); let hit = null; if (m) doc.documentElement.walk(n => { if (!hit && n.tagName === 'LABEL' && n.getAttribute('for') === m[1]) hit = n; }); return hit; };
   // A user event: document capture listeners first, then the target's own, then the default action.
   doc.fire = (type, target, defaultAction) => {
     const event = { type, target, defaultPrevented: false, stopped: false,
@@ -575,6 +576,44 @@ const buttonByText = (root, text) => { let hit = null; root.walk(n => { if (!hit
     w.I.skeleton(list, 'rows'); ok(list.childNodes[0].tagName === 'LI', 'a list may only hold items');
     w.I.skeleton(word, 'word'); ok(word.childNodes[0].tagName === 'SPAN' && word.childNodes[0].childNodes[1].tagName === 'SPAN', 'a block inside a line of text');
     w.I.skeleton(null, 'tiles').remove(); w.I.skeleton(box, 'nonsense'); ok(box.querySelector('.insights-skeleton-lines'), 'an unknown shape drew nothing');
+  });
+
+  await test('picker_searches_a_dropdown_and_keeps_its_value', async () => {
+    const w = world(); w.win.Event = class { constructor(type) { this.type = type; } };
+    const holder = w.document.createElement('div'), select = w.document.createElement('select'), label = w.document.createElement('label');
+    select.id = 'src'; label.setAttribute('for', 'src'); label.textContent = 'Saved source';
+    w.document.body.appendChild(holder); holder.appendChild(label); holder.appendChild(select);
+    const names = ['', 'Passkeys for teams', 'Café <b>reviews</b>', 'Teams and passwords'].concat(Array.from({ length: 60 }, (_x, i) => 'Note ' + i));
+    names.forEach((name, i) => { const o = w.document.createElement('option'); o.value = name ? String(i) : ''; o.textContent = name; o.site = 'site' + i + '.example'; select.appendChild(o); });
+    Object.defineProperty(select, 'options', { get: () => select.childNodes });
+    let changes = 0, offered = ''; select.value = ''; select.addEventListener('change', () => changes++);
+    w.I.picker(select, { about: o => o.site, search: o => o.site, none: q => ({ label: 'Add ' + q, run: () => { offered = q; } }) });
+    const input = holder.querySelector('.form-control'), list = holder.querySelector('.insights-picker-list');
+    const rows = () => list.querySelectorAll('.insights-picker-name').map(n => n.textContent);
+    const type = v => { input.value = v; input.dispatch('input'); }, press = key => input.dispatch('keydown', { key });
+    ok(label.getAttribute('for') === input.id && input.getAttribute('role') === 'combobox' && list.getAttribute('aria-label') === 'Saved source', 'it lost its label or its role');
+    ok(list.hidden && select.classList.contains('d-none'), 'both the list and the box show');
+    type('CAFE rev'); ok(rows().join() === 'Café <b>reviews</b>' && !list.hidden && input.getAttribute('aria-expanded') === 'true', `accents, case or HTML: ${rows()}`);
+    type('teams'); ok(rows().join() === 'Passkeys for teams,Teams and passwords', `order: ${rows()}`);
+    type('teams site3'); ok(rows().join() === 'Teams and passwords', 'the second line is not searched, or every word is not needed');
+    type('teams'); press('ArrowDown'); ok(input.getAttribute('aria-activedescendant') === list.childNodes[1].id && list.childNodes[1].getAttribute('aria-selected') === 'true', 'the arrow did not move');
+    press('ArrowDown'); press('ArrowUp'); press('Enter');
+    ok(select.value === '3' && changes === 1 && list.hidden && input.value === 'Teams and passwords', `Enter chose ${select.value}, told the page ${changes} times`);
+    type('note'); ok(rows().length === 50 && /10 more. Type to narrow/.test(list.textContent), 'a long list is drawn whole, or its rest goes unsaid');
+    press('Escape'); ok(list.hidden && select.value === '3' && input.value === 'Teams and passwords', 'Escape lost the choice');
+    type('half typ'); input.dispatch('blur'); ok(select.value === '3' && input.value === 'Teams and passwords' && list.hidden, 'leaving lost the choice');
+    type('acme.com'); ok(/Nothing matches "acme.com"/.test(list.textContent) && rows().join() === 'Add acme.com', 'a dead end'); press('Enter'); ok(offered === 'acme.com' && select.value === '3', 'the offer did not run');
+    w.I.fieldError(select, 'Pick one.', { focus: true }); ok(input.classList.contains('is-invalid') && w.document.activeElement === input, 'the problem is on the hidden dropdown');
+    type('pass'); list.querySelectorAll('.insights-picker-row')[0].dispatch('click'); ok(select.value === '1' && !input.classList.contains('is-invalid'), 'a click did not choose, or the problem stayed');
+    type(''); input.dispatch('blur'); ok(select.value === '' && input.value === '', 'emptying it did not clear the choice');
+    const before = holder.childNodes.length; w.I.picker(select, {}); w.I.picker(null); ok(holder.childNodes.length === before, 'made twice');
+  });
+
+  await test('field_error_opens_what_it_is_folded_in', async () => {
+    const w = world(), fold = w.document.createElement('details'), input = field(w, {}, 'x');
+    w.document.body.appendChild(fold); fold.appendChild(input.parentNode); fold.open = false;
+    w.I.fieldError(input, ''); ok(fold.open === false, 'clearing opened it');
+    w.I.fieldError(input, 'No.'); ok(fold.open === true, 'the problem is out of sight');
   });
 
   await test('limit_counts_what_would_be_cut', async () => {

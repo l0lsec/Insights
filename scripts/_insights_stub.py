@@ -84,6 +84,8 @@ const makeInsights = (() => {
       nextHour: () => realUi.nextHour(),
       check: (input) => realUi.check(input),
       limit() {},
+      picker() {},
+      matcher: (query) => realUi.matcher(query),
       skeleton(box, shape, o) {
         if (box && !(o && o.append)) box.innerHTML = '[' + shape + ']';
         return { remove() {} };

@@ -302,7 +302,7 @@ def mode_shell():
             fail(f"{rel(path)} extends base.html and loads Bootstrap's JS a second time")
     js = read(UI_JS)
     for name in ("toast", "confirm", "busy", "explain", "fieldError", "deferred", "done",
-                 "saving", "progress", "follow", "skeleton", "check", "limit", "nextHour"):
+                 "saving", "progress", "follow", "skeleton", "picker", "matcher", "check", "limit", "nextHour"):
         if not re.search(rf"\b{name}: {name}\b", js):
             fail(f"insights-ui.js does not export Insights.{name}")
     if "global.showToast = function" not in js:
@@ -379,6 +379,9 @@ MUTANTS = [
     ("follow never stops asking", "if (!live) return;\n            Promise.resolve(global.fetch(", "Promise.resolve(global.fetch("),
     ("a wrong value waits for Save", "doc.addEventListener('change', onFieldChange, true);", ""),
     ("a skeleton replaces the list it adds to", "if (!opts.append) box.innerHTML = '';", "box.innerHTML = '';"),
+    ("the picker matches any word", "return words.every(function (w)", "return words.some(function (w)"),
+    ("leaving the picker clears the choice", "if (!input.value.trim()) set('');", "set('');"),
+    ("a problem stays folded away", "if (up.tagName === 'DETAILS') up.open = true;", ";"),
     ("an emoji counts twice", "Array.from(String(text).trim()).length", "String(text).trim().length"),
     ("a data-confirm button runs its handler on Cancel", "if (event.stopImmediatePropagation) event.stopImmediatePropagation();", ""),
 ]

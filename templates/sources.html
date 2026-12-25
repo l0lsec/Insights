@@ -95,6 +95,7 @@
         border-radius: 12px;
         margin-top: 2rem;
     }
+    .source-card.is-filtered { display: none; }
     .empty-state h3 {
         color: #495057;
         margin-bottom: 1rem;
@@ -110,8 +111,11 @@
     <span class="results-count">
         <strong>{{ sources|length }}</strong> saved source{% if sources|length != 1 %}s{% endif %}
     </span>
+    <input type="search" class="form-control" id="source-search" style="max-width: 24rem" autocomplete="off"
+           placeholder="Search by title, address or description" aria-label="Search saved sources" aria-describedby="source-found">
 </div>
 
+<p class="text-muted" id="source-found" role="status"></p>
 <div class="sources-list">
     {% for source in sources %}
     <div class="source-card" data-source-id="{{ source.id }}">
@@ -316,6 +320,22 @@ const PLATFORM_META = {
     facebook: { label: 'Facebook', icon: '📘', badge: 'bg-info' },
     twitter: { label: 'X', icon: '𝕏', badge: 'bg-secondary' },
 };
+
+// Narrow the list to the cards that hold every word typed. A class, not hidden:
+// a card waiting out its Undo is hidden for another reason.
+document.getElementById('source-search')?.addEventListener('input', event => {
+    const words = event.target.value.trim(), fits = Insights.matcher(words);
+    const cards = Array.from(document.querySelectorAll('.source-card'));
+    let found = 0;
+    cards.forEach(card => {
+        const text = ['.source-title', '.source-url', '.source-description'].map(part => card.querySelector(part)?.textContent || '').join(' ');
+        const fit = fits(text);
+        card.classList.toggle('is-filtered', !fit);
+        if (fit) found += 1;
+    });
+    document.getElementById('source-found').textContent = !words ? ''
+        : found ? `${found} of ${cards.length} match.` : `Nothing matches "${words}". Try fewer words, or part of the address.`;
+});
 
 function viewSourcePosts(sourceId) {
     currentSourceId = sourceId;

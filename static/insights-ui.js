@@ -17,6 +17,7 @@
  *   saving     a field that saves itself says so, beside it (law 6)
  *   progress   many things one after another: which one, how many are left, and Stop (laws 6, 20)
  *   follow     one long job: the steps it is really on, and how long the last one took (law 6)
+ *   picker     a long dropdown that can be searched (laws 1, 5)
  *   skeleton   the shape of what is coming, while it loads (laws 6, 12)
  *   check      a wrong value is explained when the field is left, not after Save (laws 14, 15)
  *
@@ -323,7 +324,10 @@
      */
     function fieldError(input, message, opts) {
         if (!input) return input;
+        input = input.__insightsPicker || input;   // a dropdown that became a search box
         opts = opts || {};
+        // A problem inside something folded away has to be seen.
+        for (var up = message && input.parentNode; up; up = up.parentNode) if (up.tagName === 'DETAILS') up.open = true;
         var holder = input.parentNode;
         var note = input.__insightsNote || null;
         if (!message) {
@@ -788,6 +792,162 @@
         return { remove: function () { if (item.parentNode) item.parentNode.removeChild(item); } };
     }
 
+    /* ------------------------------------------------------------ picker */
+
+    function plain(text) {
+        var s = String(text || '').toLowerCase();
+        return s.normalize ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : s;
+    }
+
+    /**
+     * Insights.matcher('acme pass') -> function (text) -> true when every word is in it
+     * In any order, any case, with or without accents. No words match everything.
+     */
+    function matcher(query) {
+        var words = plain(query).split(/\s+/).filter(Boolean);
+        return function (text) {
+            var full = plain(text);
+            return words.every(function (w) { return full.indexOf(w) !== -1; });
+        };
+    }
+
+    var pickerSeq = 0, PICKER_MOST = 50;
+
+    /**
+     * Insights.picker(select, {placeholder, about, search, none})
+     *   about   option -> a second, quieter line that tells two alike apart
+     *   search  option -> more words to look in than the ones shown
+     *   none    words -> {label, run}: something to offer when nothing matches
+     * Turns a long <select> into a search box over the same options. The select
+     * stays, hidden, and keeps the value, so what reads it and its onchange work
+     * as they did; the options are listed in their own order, titles that match
+     * first. Leaving without choosing keeps what was chosen. fieldError(select)
+     * shows on the box.
+     */
+    function picker(select, opts) {
+        if (!select || select.__insightsPicker) return;
+        opts = opts || {};
+        var id = 'insights-picker-' + (++pickerSeq);
+        var box = make('div', 'insights-picker'), input = make('input', 'form-control'), list = make('ul', 'insights-picker-list');
+        [['type', 'text'], ['id', id], ['role', 'combobox'], ['autocomplete', 'off'], ['spellcheck', 'false'], ['aria-autocomplete', 'list'],
+            ['aria-expanded', 'false'], ['aria-controls', id + '-list'], ['placeholder', opts.placeholder || 'Search']]
+            .forEach(function (pair) { input.setAttribute(pair[0], pair[1]); });
+        list.id = id + '-list';
+        list.setAttribute('role', 'listbox');
+        list.hidden = true;
+        var label = select.id && doc.querySelector('label[for="' + select.id + '"]');
+        if (label) {
+            label.setAttribute('for', id);
+            list.setAttribute('aria-label', label.textContent.trim());
+        }
+        select.parentNode.insertBefore(box, select);
+        box.appendChild(input);
+        box.appendChild(list);
+        box.appendChild(select);
+        select.classList.add('d-none');
+        select.__insightsPicker = input;
+
+        var shown = [], active = -1;
+
+        function options() { return Array.prototype.filter.call(select.options, function (o) { return o.value; }); }
+        function chosen() { return options().filter(function (o) { return o.value === select.value; })[0]; }
+        function title(o) { return o.textContent.trim(); }
+
+        function activate(at) {
+            active = shown.length ? (at + shown.length) % shown.length : -1;
+            shown.forEach(function (row, i) { row.element.setAttribute('aria-selected', String(i === active)); });
+            if (active === -1) { input.removeAttribute('aria-activedescendant'); return; }
+            input.setAttribute('aria-activedescendant', shown[active].element.id);
+            if (shown[active].element.scrollIntoView) shown[active].element.scrollIntoView({ block: 'nearest' });
+        }
+        function row(name, about, run) {
+            var element = make('li', 'insights-picker-row');
+            element.id = id + '-' + shown.length;
+            element.setAttribute('role', 'option');
+            element.setAttribute('aria-selected', 'false');
+            element.appendChild(make('span', 'insights-picker-name', name));
+            if (about) element.appendChild(make('span', 'insights-picker-about', about));
+            // Before the box loses focus, which would close the list under the pointer.
+            element.addEventListener('mousedown', function (event) { event.preventDefault(); });
+            element.addEventListener('click', run);
+            list.appendChild(element);
+            shown.push({ element: element, run: run });
+        }
+        function note(text) {
+            var element = make('li', 'insights-picker-note', text);
+            element.setAttribute('role', 'presentation');
+            list.appendChild(element);
+        }
+        function draw(query) {
+            list.innerHTML = '';
+            shown = [];
+            var fits = matcher(query), byTitle = [], byRest = [];
+            options().forEach(function (o) {
+                if (fits(title(o))) byTitle.push(o);
+                else if (fits(title(o) + ' ' + (opts.search ? opts.search(o) : ''))) byRest.push(o);
+            });
+            var found = byTitle.concat(byRest);
+            found.slice(0, PICKER_MOST).forEach(function (o) {
+                row(title(o), opts.about && opts.about(o), function () { choose(o); });
+            });
+            if (found.length > PICKER_MOST) note(found.length - PICKER_MOST + ' more. Type to narrow it down.');
+            if (!found.length) {
+                note('Nothing matches "' + query.trim() + '".');
+                var other = opts.none && opts.none(query.trim());
+                if (other) row(other.label, '', function () { close(); other.run(); });
+            }
+            var now = query ? 0 : found.indexOf(chosen());
+            activate(now === -1 ? 0 : now);
+        }
+        function open(query) {
+            draw(query);
+            list.hidden = false;
+            input.setAttribute('aria-expanded', 'true');
+        }
+        function close() {
+            list.hidden = true;
+            input.setAttribute('aria-expanded', 'false');
+            input.removeAttribute('aria-activedescendant');
+        }
+        function show() { input.value = chosen() ? title(chosen()) : ''; }
+        function set(value) {
+            if (select.value === value) return;
+            select.value = value;
+            if (typeof global.Event === 'function') select.dispatchEvent(new global.Event('change', { bubbles: true }));
+        }
+        function choose(o) {
+            set(o.value);
+            show();
+            fieldError(select, '');
+            close();
+        }
+
+        input.addEventListener('focus', function () { if (input.select) input.select(); });
+        input.addEventListener('click', function () { if (list.hidden) open(''); });
+        input.addEventListener('input', function () { open(input.value); });
+        input.addEventListener('blur', function () {
+            // Emptied on purpose: nothing chosen. Anything else unfinished goes back to the choice.
+            if (!input.value.trim()) set('');
+            show();
+            close();
+        });
+        input.addEventListener('keydown', function (event) {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (list.hidden) open(''); else activate(active + (event.key === 'ArrowDown' ? 1 : -1));
+            } else if (event.key === 'Enter' && !list.hidden) {
+                event.preventDefault();
+                if (shown[active]) shown[active].run();
+            } else if (event.key === 'Escape' && !list.hidden) {
+                event.preventDefault();
+                event.stopPropagation();
+                show();
+                close();
+            }
+        });
+        show();
+    }
+
     /* ------------------------------------------------------------- check */
 
     var CHECKS = {
@@ -938,6 +1098,8 @@
         progress: progress,
         follow: follow,
         skeleton: skeleton,
+        picker: picker,
+        matcher: matcher,
         check: check,
         limit: limit,
         _flushPending: flushPending

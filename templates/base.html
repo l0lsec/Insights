@@ -370,6 +370,19 @@
             padding: 0 .5rem; border-radius: 999px; font-size: .75rem; line-height: 1.5rem;
             background: var(--surface); color: var(--text); border: 1px solid var(--line);
         }
+        /* A dropdown with a search box (Insights.picker). */
+        .insights-picker { position: relative; }
+        .insights-picker-list {
+            position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);
+            max-height: min(20rem, 50vh); overflow-y: auto; margin: 0; padding: .25rem; list-style: none;
+            background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow-md);
+        }
+        .insights-picker-row { display: flex; flex-direction: column; justify-content: center; min-height: var(--target-touch); padding: .35rem .75rem; border-radius: 6px; cursor: pointer; }
+        .insights-picker-row:hover { background: var(--canvas); }
+        .insights-picker-row[aria-selected=true] { background: var(--brand-100); }
+        .insights-picker-name { overflow-wrap: anywhere; }
+        .insights-picker-about { font-size: .8rem; color: var(--muted); }
+        .insights-picker-note { padding: .5rem .75rem; font-size: .85rem; color: var(--muted); }
         /* The shape of what is loading (Insights.skeleton). Room at once, grey after a moment. */
         .insights-skeleton { flex: 1 1 100%; width: 100%; list-style: none; }
         .insights-skeleton-one { display: block; animation: insights-appear .25s .15s both; }

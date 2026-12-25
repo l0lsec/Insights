@@ -443,7 +443,7 @@ codex login       # Codex: choose "Sign in with ChatGPT"
 Then either:
 
 - set `LLM_PROVIDER=claude-code` (or `LLM_PROVIDER=codex`) in `.env` and restart the app. Every feature that writes text then uses the plan: Compose, summaries, articles, the content agent, outreach drafts and the Library's labelling. Or
-- leave `LLM_PROVIDER` alone and pick **My subscription** in Compose's AI Provider bar. Its model list is grouped by CLI (Claude Code, Codex); the line beside it says which one is signed in, and a CLI that is not ready cannot be picked.
+- leave `LLM_PROVIDER` alone and pick **My subscription** in Compose, under **Options**, as the AI provider. Its model list is grouped by CLI (Claude Code, Codex); the line beside it says which one is signed in, and a CLI that is not ready cannot be picked.
 
 How it stays on the plan and stays safe:
 
@@ -588,9 +588,9 @@ The **Write Manually** tab is the first one in the **Create Posts** card, and no
 2. **From URL** - Paste a URL (including GitHub repos) and the system extracts content to generate relevant posts
 3. **From Text** - Paste existing content and transform it into social media posts
 4. **From Images** - Drop in images and use a vision model to generate posts grounded in what they show
-5. **From Saved Source** - Reuse previously saved URL, GitHub, or text content with different instructions
+5. **From Saved Source** - Search your saved pages by title, address or description and write from one again. An address that is not saved yet can be opened as a new page from the same box
 
-For each generation, select target platforms, choose how many posts to create (1-21 per platform), set a tone, and add optional context.
+The four ways used most are in view; **More ways** shows From URL, Text, Images and File. For each generation, select target platforms and how many posts to write for each; the button says the total. **Image** and **Options** (who is speaking, tone, extra instructions, AI provider and model) are folded away, and each says on its own line how it is set.
 
 **Managing Posts:**
 - Copy, edit, mark as used, post immediately, add to queue, schedule for a specific time, or delete
