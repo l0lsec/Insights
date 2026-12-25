@@ -14,8 +14,9 @@
     'twitter':   {'label': 'X',         'icon': '𝕏', 'color': '#1DA1F2', 'tint': 'rgba(29, 161, 242, 0.08)'},
     'facebook':  {'label': 'Facebook',  'icon': '📘', 'color': '#1877F2', 'tint': 'rgba(24, 119, 242, 0.08)'},
     'instagram': {'label': 'Instagram', 'icon': '📷', 'color': '#E4405F', 'tint': 'rgba(228, 64, 95, 0.08)'},
+    'youtube':   {'label': 'YouTube',   'icon': '▶️', 'color': '#CC0000', 'tint': 'rgba(204, 0, 0, 0.06)'},
 } %}
-{% set PLATFORM_ORDER = ['linkedin', 'threads', 'twitter', 'facebook', 'instagram'] %}
+{% set PLATFORM_ORDER = ['linkedin', 'threads', 'twitter', 'facebook', 'instagram', 'youtube'] %}
 
 {% macro render_post_item(group) %}
 {# Destinations are keyed by platform AND account, because a platform can hold
@@ -193,6 +194,36 @@
                             <div class="text-muted mt-1 link-kept{% if not kept %} d-none{% endif %}">The link was kept in the post, because {{ link.platform_name }} had refused this account's link {{ link.noun }}s.</div>
                         </div>
                         {% endfor %}
+
+                        {# What YouTube asks for on top of the words: a title, who can see the video, and whether
+                           it is for children. Saved on change, for every channel on the card. #}
+                        {% if group.youtube %}
+                        {% set yt = group.youtube %}
+                        <div class="youtube-options border rounded p-2 mb-2" id="youtube-{{ group.id }}" role="group" aria-label="YouTube">
+                            <div class="d-flex flex-wrap gap-2 align-items-end">
+                                <div style="flex: 3 1 240px;">
+                                    <label class="small text-muted mb-1" for="yt-title-{{ group.id }}">▶️ YouTube title <span class="yt-count"></span></label>
+                                    <input type="text" class="form-control form-control-sm yt-title" id="yt-title-{{ group.id }}" value="{{ yt.title }}" autocomplete="off"
+                                           oninput="countYoutubeTitle({{ group.id }})" onchange="saveYoutube({{ group.id }})">
+                                </div>
+                                <div style="flex: 1 1 150px;">
+                                    <label class="small text-muted mb-1" for="yt-privacy-{{ group.id }}">Who can see it</label>
+                                    <select class="form-select form-select-sm yt-privacy" id="yt-privacy-{{ group.id }}" onchange="saveYoutube({{ group.id }})">
+                                        {% for key, name in YOUTUBE_PRIVACY.items() %}<option value="{{ key }}"{% if yt.privacy == key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                                    </select>
+                                </div>
+                            </div>
+                            <label class="form-check small mt-2 mb-0" for="yt-kids-{{ group.id }}">
+                                <input type="checkbox" class="form-check-input yt-kids" id="yt-kids-{{ group.id }}" onchange="saveYoutube({{ group.id }})"{% if yt.made_for_kids %} checked{% endif %}>
+                                Made for kids. Tick it only for videos aimed at children: YouTube then switches off comments.
+                            </label>
+                            <div class="small text-danger mt-1 yt-problem{% if not yt.problem %} d-none{% endif %}" role="status">{{ yt.problem or '' }}</div>
+                            <div class="small mt-1 yt-note{% if not (yt.note or yt.waiting) %} d-none{% endif %}" role="status"><span>{{ '⚠ ' ~ yt.note if yt.note else yt.waiting or '' }}</span>
+                                <button type="button" class="btn btn-sm btn-outline-secondary ms-1" onclick="checkYoutube({{ group.id }}, this)">Check again</button></div>
+                            <div class="small text-muted mt-1">The post's words are the description. Upright or square, up to 3 minutes, it becomes a Short.
+                                By uploading you agree to <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube's Terms</a>.</div>
+                        </div>
+                        {% endif %}
 
                         <div class="post-content-wrapper">
                             <pre class="social-copy-text" id="saved-post-{{ group.id }}" contenteditable="true" onfocus="enablePostEdit(this)" onblur="autoSavePost({{ group.id }}, this, 'standalone')">{{ group.content }}</pre>
@@ -437,6 +468,11 @@
                                 </div>
                                 <div class="small text-muted mb-1 {{ '' if group.video_url else 'd-none' }}" id="video-note-{{ group.id }}">
                                     🎬 The video posts instead of the image{% if group.ig %}; on Instagram it goes out as a Reel{% endif %}.
+                                </div>
+                                <div class="tiktok-send small mb-2 {{ '' if group.video_url else 'd-none' }}" id="tiktok-{{ group.id }}">
+                                    {% if group.tiktok and group.tiktok.status == 'posted' %}<span class="text-success">✓ On TikTok</span>
+                                    {% elif group.tiktok %}<a href="{{ url_for('tiktok_page') }}">Waiting on your phone for TikTok</a>{% endif %}
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="sendToTiktok({{ group.id }}, this)">{{ 'Send it again' if group.tiktok else 'Send to my phone for TikTok' }}</button>
                                 </div>
                                 <ul class="list-unstyled small mb-2" id="video-warnings-{{ group.id }}"></ul>
                                 <div class="video-edit-form d-none" id="video-edit-form-{{ group.id }}">

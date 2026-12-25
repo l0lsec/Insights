@@ -10,7 +10,7 @@ import json
 import secrets
 import sqlite3
 from typing import Dict, Iterable, Optional, List
-from datetime import datetime
+from datetime import datetime, timedelta
 
 DB_PATH = "insights.db"
 
@@ -791,6 +791,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         ):
             conn.execute(stmt)
 
+        _init_youtube_tables(conn)
         # Link every token table to the account it authenticates, and give the
         # post/queue tables the target account they publish as.
         for table, column in (
@@ -799,6 +800,7 @@ def init_db(db_path: str = DB_PATH) -> None:
             ("facebook_tokens", "account_id"),
             ("twitter_tokens", "account_id"),
             ("instagram_tokens", "account_id"),
+            ("youtube_tokens", "account_id"),
             ("standalone_posts", "account_id"),
             ("social_posts", "account_id"),
             ("scheduled_posts", "account_id"),
@@ -830,7 +832,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         # is this account's" stops having an answer. The partial index leaves
         # not-yet-migrated NULL rows alone.
         for table in ("linkedin_tokens", "threads_tokens", "facebook_tokens",
-                      "twitter_tokens", "instagram_tokens"):
+                      "twitter_tokens", "instagram_tokens", "youtube_tokens"):
             conn.execute(
                 f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_account "
                 f"ON {table}(account_id) WHERE account_id IS NOT NULL"
@@ -843,6 +845,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _init_results_tables(conn)
         _init_plan_tables(conn)
         _init_video_tables(conn)
+        _init_handoff_table(conn)
         _init_graphics_columns(conn)
         conn.commit()
 
@@ -889,9 +892,17 @@ _TOKEN_IDENTITY = {
         "display_name": "display_name",
         "avatar_url": "profile_picture_url",
     },
+    "youtube": {
+        # One Google login can hold several channels; the channel is the account.
+        "table": "youtube_tokens",
+        "external_id": "channel_id",
+        "handle": "handle",
+        "display_name": "title",
+        "avatar_url": "thumbnail_url",
+    },
 }
 
-SOCIAL_PLATFORMS = ("linkedin", "threads", "twitter", "facebook", "instagram")
+SOCIAL_PLATFORMS = ("linkedin", "threads", "twitter", "facebook", "instagram", "youtube")
 
 
 def _migrate_tokens_to_accounts(conn: sqlite3.Connection) -> int:
@@ -2466,6 +2477,119 @@ def update_instagram_user_info(
     return updated
 
 
+# --- YouTube: its tokens, and what a post says and became there ---
+
+
+def _init_youtube_tables(conn) -> None:
+    """Create the YouTube token table and the two columns a YouTube post has. Safe to repeat.
+
+    ``youtube_options`` is what the owner chose ({title, privacy, made_for_kids}).
+    ``youtube_state`` is where the upload stands: {session, size, print} once one has
+    begun, {id, url, privacy, asked, processing, problem} once the video is up. An upload
+    that has begun is in a table of its own: whoever has its address can send to it, and
+    a post's columns are shown on pages.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS youtube_uploads (post_id INTEGER PRIMARY KEY, begun TEXT NOT NULL)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS youtube_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            access_token TEXT,
+            refresh_token TEXT,
+            expires_at TEXT,
+            channel_id TEXT,
+            title TEXT,
+            handle TEXT,
+            thumbnail_url TEXT,
+            checked_at TEXT,
+            created_at TEXT,
+            updated_at TEXT
+        )
+        """
+    )
+    have = {row[1] for row in conn.execute("PRAGMA table_info(standalone_posts)")}
+    for name in ("youtube_options", "youtube_state"):
+        if have and name not in have:
+            conn.execute(f"ALTER TABLE standalone_posts ADD COLUMN {name} TEXT")
+
+
+def save_youtube_token(access_token: str, refresh_token: str, expires_at: str, channel: dict, account_id: int | None = None,
+                       db_path: str = DB_PATH) -> int:
+    """Save or update the sign-in of one channel (``{id, title, handle, thumbnail}``). Returns the token record id."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    return _save_token(
+        "youtube",
+        {"access_token": access_token, "refresh_token": refresh_token, "expires_at": expires_at, "channel_id": channel["id"],
+         "title": channel["title"], "handle": channel["handle"], "thumbnail_url": channel["thumbnail"], "checked_at": now},
+        identity={"external_id": channel["id"], "display_name": channel["title"], "handle": channel["handle"],
+                  "avatar_url": channel["thumbnail"]},
+        account_id=account_id, db_path=db_path)
+
+
+def get_youtube_token(account_id: int | None = None, db_path: str = DB_PATH) -> Optional[sqlite3.Row]:
+    """The YouTube token for one channel (the default one when unnamed)."""
+    return _get_token("youtube", account_id=account_id, db_path=db_path)
+
+
+def update_youtube_token(account_id: int | None = None, db_path: str = DB_PATH, **fields) -> bool:
+    """Write the given token columns after a refresh."""
+    allowed = {"access_token", "refresh_token", "expires_at", "checked_at"}
+    return _update_token("youtube", {k: v for k, v in fields.items() if k in allowed}, account_id=account_id, db_path=db_path)
+
+
+def delete_youtube_token(account_id: int | None = None, db_path: str = DB_PATH) -> None:
+    """Disconnect one YouTube channel (the default when unnamed)."""
+    _delete_token("youtube", account_id=account_id, db_path=db_path)
+
+
+def get_youtube_details(post_id: int | None, db_path: str = DB_PATH) -> tuple:
+    """``(options, state)`` of a saved post on YouTube, each a dict and empty when there is none."""
+    if not post_id:
+        return {}, {}
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT youtube_options, COALESCE(u.begun, youtube_state) FROM standalone_posts p "
+                           "LEFT JOIN youtube_uploads u ON u.post_id = p.id WHERE p.id = ?", (post_id,)).fetchone()
+    found = [_json_or(value, {}) for value in row or (None, None)]
+    return tuple(value if isinstance(value, dict) else {} for value in found)
+
+
+def set_youtube_options(post_ids: Iterable[int], options: dict, db_path: str = DB_PATH) -> None:
+    """Keep what the owner chose for a post's YouTube rows."""
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany("UPDATE standalone_posts SET youtube_options = ? WHERE id = ? AND platform = 'youtube'",
+                         [(json.dumps(options), post_id) for post_id in post_ids])
+        conn.commit()
+
+
+def set_youtube_state(post_id: int | None, state: dict, db_path: str = DB_PATH) -> None:
+    """Keep where a post's upload stands: one that has begun, or what became of it."""
+    if not post_id:
+        return
+    with sqlite3.connect(db_path) as conn:
+        if state.get("session"):
+            conn.execute("INSERT OR REPLACE INTO youtube_uploads (post_id, begun) VALUES (?, ?)", (post_id, json.dumps(state)))
+        else:
+            conn.execute("DELETE FROM youtube_uploads WHERE post_id = ?", (post_id,))
+            conn.execute("UPDATE standalone_posts SET youtube_state = ? WHERE id = ?", (json.dumps(state), post_id))
+        conn.commit()
+
+
+def forget_youtube_numbers(account_id: int | None = None, older_than_days: int | None = None, db_path: str = DB_PATH) -> int:
+    """Drop stored YouTube readings: a channel's, or those older than YouTube lets an app keep. Returns how many."""
+    where, params = "SELECT id FROM scheduled_posts WHERE platform = 'youtube'", []
+    if account_id is not None:
+        where += " AND account_id = ?"
+        params.append(account_id)
+    sql = f"DELETE FROM post_metrics WHERE scheduled_post_id IN ({where})"
+    if older_than_days is not None:
+        sql += " AND taken_at < ?"
+        params.append((datetime.utcnow() - timedelta(days=older_than_days)).isoformat(timespec="seconds"))
+    with sqlite3.connect(db_path) as conn:
+        count = conn.execute(sql, params).rowcount
+        conn.commit()
+    return count
+
+
 # --- Facebook Token Functions ---
 
 
@@ -2708,7 +2832,8 @@ def get_scheduled_post(scheduled_id: int, db_path: str = DB_PATH) -> Optional[sq
                    st.slides AS standalone_slides,
                    st.ig_post_type AS standalone_ig_post_type,
                    st.ig_collaborators AS standalone_ig_collaborators,
-                   st.ig_reel_tags AS standalone_ig_reel_tags
+                   st.ig_reel_tags AS standalone_ig_reel_tags,
+                   st.youtube_state AS standalone_youtube_state
             FROM scheduled_posts sp
             LEFT JOIN social_posts soc ON sp.social_post_id = soc.id
             LEFT JOIN articles a ON sp.article_id = a.id
@@ -2888,7 +3013,8 @@ def list_scheduled_posts(
                    st.slides AS standalone_slides,
                    st.ig_post_type AS standalone_ig_post_type,
                    st.ig_collaborators AS standalone_ig_collaborators,
-                   st.ig_reel_tags AS standalone_ig_reel_tags
+                   st.ig_reel_tags AS standalone_ig_reel_tags,
+                   st.youtube_state AS standalone_youtube_state
             FROM scheduled_posts sp
             LEFT JOIN social_posts soc ON sp.social_post_id = soc.id
             LEFT JOIN articles a ON sp.article_id = a.id
@@ -3034,7 +3160,8 @@ def get_pending_scheduled_posts(db_path: str = DB_PATH) -> List[sqlite3.Row]:
                    st.slides AS standalone_slides,
                    st.ig_post_type AS standalone_ig_post_type,
                    st.ig_collaborators AS standalone_ig_collaborators,
-                   st.ig_reel_tags AS standalone_ig_reel_tags
+                   st.ig_reel_tags AS standalone_ig_reel_tags,
+                   st.youtube_state AS standalone_youtube_state
             FROM scheduled_posts sp
             LEFT JOIN social_posts soc ON sp.social_post_id = soc.id
             LEFT JOIN articles a ON sp.article_id = a.id
@@ -8870,3 +8997,95 @@ def resume_video_work(db_path: str = DB_PATH) -> int:
                     for table in ("video_projects", "video_clips"))
         conn.commit()
     return count
+
+
+# --- TikTok by hand-off: videos waiting on the owner's phone ---
+
+
+def _init_handoff_table(conn) -> None:
+    """Create the hand-off table. Safe to repeat."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tiktok_handoffs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            file TEXT,
+            size_bytes INTEGER,
+            title TEXT,
+            text TEXT NOT NULL,
+            standalone_post_id INTEGER,
+            clip_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'waiting',
+            created_at TEXT,
+            posted_at TEXT
+        )
+        """
+    )
+
+
+def add_handoff(file: str, size_bytes: int, title: str, text: str, post_id: int | None, clip_id: int | None,
+                db_path: str = DB_PATH) -> int:
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO tiktok_handoffs (file, size_bytes, title, text, standalone_post_id, clip_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (file, size_bytes, title, text, post_id, clip_id, datetime.utcnow().isoformat(timespec="seconds")))
+        conn.commit()
+        return cur.lastrowid
+
+
+def list_handoffs(status: str | None = None, older_than_days: int | None = None, limit: int = 200, db_path: str = DB_PATH) -> List[dict]:
+    """Hand-offs, the oldest waiting first and the latest posted first."""
+    sql, params = "SELECT * FROM tiktok_handoffs WHERE 1 = 1", []
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    if older_than_days is not None:
+        sql += " AND posted_at < ?"
+        params.append((datetime.utcnow() - timedelta(days=older_than_days)).isoformat(timespec="seconds"))
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(sql + " ORDER BY posted_at DESC, id LIMIT ?", (*params, limit))]
+
+
+def get_handoff(handoff_id: int, db_path: str = DB_PATH) -> Optional[dict]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM tiktok_handoffs WHERE id = ?", (handoff_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_handoff_status(handoff_id: int, status: str, db_path: str = DB_PATH) -> None:
+    posted = datetime.utcnow().isoformat(timespec="seconds") if status == "posted" else None
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE tiktok_handoffs SET status = ?, posted_at = ? WHERE id = ?", (status, posted, handoff_id))
+        conn.commit()
+
+
+def forget_handoff_file(handoff_id: int, db_path: str = DB_PATH) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE tiktok_handoffs SET file = NULL WHERE id = ?", (handoff_id,))
+        conn.commit()
+
+
+def delete_handoff(handoff_id: int, db_path: str = DB_PATH) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM tiktok_handoffs WHERE id = ?", (handoff_id,))
+        conn.commit()
+
+
+def tiktok_for_posts(post_ids: Iterable[int], db_path: str = DB_PATH) -> dict:
+    """The latest hand-off of each saved post that has one: ``{post id: {id, status}}``."""
+    ids = [int(post_id) for post_id in post_ids]
+    if not ids:
+        return {}
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute(f"SELECT standalone_post_id, id, status FROM tiktok_handoffs WHERE standalone_post_id IN ({','.join('?' * len(ids))}) "
+                            "ORDER BY id", ids).fetchall()
+    return {post_id: {"id": handoff_id, "status": status} for post_id, handoff_id, status in rows}
+
+
+def find_clip_by_video_url(video_url: str, db_path: str = DB_PATH) -> Optional[dict]:
+    """The finished clip that was uploaded to an address, or None."""
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM video_clips WHERE video_url = ? ORDER BY id DESC LIMIT 1", (video_url,)).fetchone()
+    return dict(row) if row else None

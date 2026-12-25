@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 FORMATS = {"text": "Words only", "image": "With a picture", "carousel": "Carousel"}
 # Instagram takes no post without a picture.
 PLATFORM_FORMATS = {p: ("image", "carousel") if p == "instagram" else ("text", "image", "carousel")
-                    for p in social_publisher.PLATFORMS}
+                    for p in social_publisher.PLATFORMS if p not in social_publisher.VIDEO_ONLY}
 MAX_PILLARS = 6
 MAX_A_WEEK = 50
 WRITE_AHEAD_DAYS = 8      # a week, and the day the worker needs to get to it
@@ -84,12 +84,14 @@ def interleave(counts: dict) -> list:
 
 # ── The strategy ────────────────────────────────────────────────────────────
 
-def brand_accounts(brand_id: int, db_path: str | None = None) -> dict:
+def brand_accounts(brand_id: int, db_path: str | None = None, everywhere: bool = False) -> dict:
     """The account a brand's planned posts use on each platform: the platform's
-    default when it speaks for the brand, else the brand's first there."""
+    default when it speaks for the brand, else the brand's first there.
+
+    ``everywhere`` adds the platforms the Plan does not write for, such as YouTube."""
     accounts: dict = {}
     for account in database.list_social_accounts(db_path=db_path or database.DB_PATH):
-        if account["brand_id"] == brand_id:
+        if account["brand_id"] == brand_id and (everywhere or account["platform"] in PLATFORM_FORMATS):
             accounts.setdefault(account["platform"], account)  # listed default first
     return accounts
 

@@ -800,7 +800,7 @@ def make(clip_id: int) -> None:
 def accounts_for(project: dict, default_platforms=()) -> list:
     """The accounts a clip's draft is ticked for: its brand's, or each platform's usual one."""
     brand = brand_of(project)
-    found = month_plan.brand_accounts(brand["id"]) if brand else {}
+    found = month_plan.brand_accounts(brand["id"], everywhere=True) if brand else {}
     if found:
         return list(found.values())
     return brand_profile.default_accounts(default_platforms)

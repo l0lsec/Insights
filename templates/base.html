@@ -51,6 +51,7 @@
             --warn:    #B45309;
             --danger:  #B91C1C;
             --info:    #1D4ED8;
+            --youtube: #CC0000;
             --danger-rgb: 185, 28, 28;
 
             /* Smallest comfortable target (law 2): 40px with a mouse, 44px by touch. */
@@ -403,6 +404,7 @@
             {'label': 'Content Agent', 'desc': 'Briefs that research and draft for you', 'href': url_for('briefs_page'), 'prefixes': ['/briefs']},
             {'label': 'Articles', 'desc': 'Long-form drafts and their social posts', 'href': url_for('view_articles'), 'prefixes': ['/article', '/generate_article', '/social']},
             {'label': 'Videos', 'desc': 'Short clips and captions from your videos', 'href': url_for('videos_page'), 'prefixes': ['/videos']},
+            {'label': 'TikTok', 'desc': 'Clips waiting on your phone, ready to post', 'href': url_for('tiktok_page'), 'prefixes': ['/tiktok']},
             {'label': 'Thumbnails', 'desc': 'Generate video thumbnails', 'href': url_for('thumbnails_page'), 'prefixes': ['/thumbnails']},
             {'label': 'Brand', 'desc': 'Who you are, who you talk to, how you sound', 'href': url_for('brand_page'), 'prefixes': ['/brand']},
         ]},
@@ -419,7 +421,7 @@
         {'label': 'Outreach', 'href': url_for('outreach_page'), 'prefixes': ['/outreach']},
     ] %}
     {% set ACCOUNT_NAV = [
-        {'label': 'Accounts', 'desc': 'Connect and manage platforms', 'href': url_for('accounts_page'), 'prefixes': ['/accounts', '/linkedin', '/threads', '/facebook', '/twitter', '/instagram']},
+        {'label': 'Accounts', 'desc': 'Connect and manage platforms', 'href': url_for('accounts_page'), 'prefixes': ['/accounts', '/linkedin', '/threads', '/facebook', '/twitter', '/instagram', '/youtube']},
         {'label': 'Activity log', 'desc': 'What changed, and when', 'href': url_for('activity_page'), 'prefixes': ['/activity']},
         {'label': 'Usage & cost', 'desc': 'AI spend and token use', 'href': url_for('usage_page'), 'prefixes': ['/usage']},
     ] %}

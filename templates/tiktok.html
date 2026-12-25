@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}TikTok | Insights{% endblock %}
+{% block header %}TikTok{% endblock %}
+{% block subtitle %}<p class="page-subtitle">TikTok does not let a tool like this post to your own account, so Insights gets everything ready and you post it from your phone.</p>{% endblock %}
+
+{# The computer's side of the hand-off: the code for the phone, what waits there, and what
+   was posted. The phone's own page is phone.html. #}
+
+{% block content %}
+<style>
+    .tt { display: grid; grid-template-columns: minmax(0, 21rem) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+    .tt-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.25rem; min-width: 0; }
+    .tt-card h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+    .tt-code { width: 100%; max-width: 15rem; aspect-ratio: 1; margin: .75rem auto; display: grid; place-items: center; background: var(--canvas); border-radius: var(--radius); color: var(--muted); text-align: center; }
+    .tt-code svg { width: 100%; height: 100%; display: block; border-radius: var(--radius); }
+    .tt-link { overflow-wrap: anywhere; font-size: .85rem; }
+    .tt-row { display: flex; gap: 1rem; align-items: flex-start; padding: .9rem 0; border-top: 1px solid var(--line); }
+    .tt-row:first-of-type { border-top: 0; padding-top: .25rem; }
+    .tt-row video { width: 5.5rem; aspect-ratio: 9 / 16; object-fit: cover; border-radius: var(--radius); background: var(--ink-900); flex: none; }
+    .tt-row > div { flex: 1 1 auto; min-width: 0; }
+    .tt-row p { margin: .25rem 0 .6rem; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .tt-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+    @media (max-width: 767px) { .tt { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<div class="tt">
+    <div class="tt-card">
+        <h2>Open it on your phone</h2>
+        <p class="mb-0">Point the camera at this code. Then add the page to your home screen, and you never need the code again.</p>
+        <div class="tt-code" id="code" role="status">Finding the best address…</div>
+        <p id="reach" class="small text-muted"></p>
+        <p class="tt-link"><a id="link" href="#" hidden></a></p>
+        <button type="button" class="btn btn-outline-secondary" id="new-link">Make a new link</button>
+        <div class="form-text">Anyone with the link can see what is waiting here, and nothing else.</div>
+    </div>
+    <div class="tt-card">
+        <h2>Waiting on your phone</h2>
+        <p class="text-muted" id="none"{% if waiting %} hidden{% endif %}>Nothing is waiting. On a post with a video in <a href="{{ url_for('compose_page') }}">Compose</a>, or on a finished clip in <a href="{{ url_for('videos_page') }}">Videos</a>, press "Send to my phone for TikTok".</p>
+        <div id="waiting">
+        {% for item in waiting %}
+        <article class="tt-row" data-id="{{ item.id }}">
+            {% if item.file %}<video src="{{ url_for('phone_video', key=key, item_id=item.id) }}#t=0.5" preload="metadata" muted playsinline controls aria-label="{{ item.title }}"></video>{% endif %}
+            <div>
+                <strong>{{ item.title }}</strong> <span class="text-muted small">{{ item.mb }} MB</span>
+                <p>{{ item.text }}</p>
+                <div class="tt-buttons">
+                    <button type="button" class="btn btn-outline-primary" data-do="posted">I posted it</button>
+                    <button type="button" class="btn btn-danger-quiet" data-do="delete">Take off the list</button>
+                </div>
+            </div>
+        </article>
+        {% endfor %}
+        </div>
+        {% if posted %}
+        <h2 class="mt-4">Posted</h2>
+        <ul class="list-unstyled mb-0">
+            {% for item in posted %}<li class="py-1"><span class="text-success">✓</span> {{ item.title }} <time class="text-muted small" datetime="{{ item.posted_at }}Z"></time></li>{% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+</div>
+<script>
+const ask = (path, o = {}) => fetch(`/tiktok/${path}`, { method: 'POST', keepalive: o.keepalive, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(res => res.json().catch(() => ({})).then(data => { if (!res.ok || !data.success) throw { status: res.status, error: data.error }; return data; }));
+
+// What the address means for the owner: anywhere, or only at home, and what a secure one would add.
+function reachText(found) {
+    if (!found.url) return 'No address of this computer answers. Check that it is on your network, then reload this page.';
+    if (found.secure) return 'Works anywhere your phone has internet, while Insights is running.';
+    return (found.silent ? `Your secure address (${found.silent}) does not answer right now, so this one is for home. ` : '') +
+        'It works while your phone is on the same Wi-Fi as this computer. There, you save the video first and pick it in TikTok. ' +
+        (found.silent ? 'With your tunnel running, your phone can hand it to TikTok directly.' : 'With a secure address (PHONE_URL in .env), your phone can hand it to TikTok directly.');
+}
+
+async function showAddress() {
+    const box = document.getElementById('code'), link = document.getElementById('link');
+    try {
+        const res = await fetch('{{ url_for("tiktok_address") }}');
+        if (!res.ok) throw res;
+        const found = await res.json();
+        if (found.code) box.innerHTML = found.code; else box.textContent = 'No code yet';
+        document.getElementById('reach').textContent = reachText(found);
+        link.hidden = !found.url;
+        if (found.url) { link.href = found.url; link.textContent = found.url; }
+    } catch (error) {
+        box.textContent = 'No code yet';
+        document.getElementById('reach').textContent = Insights.explain(error, 'The address could not be found.');
+    }
+}
+showAddress();
+
+document.getElementById('new-link').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const sure = await Insights.confirm({ title: 'Make a new link?', body: 'The page on your phone stops working until you scan the new code.', confirmLabel: 'Make a new link' });
+    if (!sure) return;
+    Insights.busy(button, ask('new-link').then(() => window.location.reload()), { label: 'Making…' }).catch(error => Insights.toast(Insights.explain(error, 'The link did not change.'), 'error'));
+});
+
+document.getElementById('waiting').addEventListener('click', event => {
+    const button = event.target.closest('[data-do]');
+    if (!button) return;
+    const row = button.closest('.tt-row'), what = button.dataset.do, none = document.getElementById('none');
+    const count = () => { none.hidden = !!document.querySelector('.tt-row:not([hidden])'); };
+    Insights.deferred(o => ask(`${row.dataset.id}/${what}`, o), {
+        message: what === 'posted' ? 'Marked as posted on TikTok.' : 'Taken off the list.',
+        hide: () => { row.hidden = true; const film = row.querySelector('video'); if (film) film.pause(); count(); },
+        restore: () => { row.hidden = false; count(); },
+    });
+});
+document.querySelectorAll('time[datetime]').forEach(time => { const at = new Date(time.dateTime); if (!isNaN(at)) time.textContent = at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); });
+</script>
+{% endblock %}

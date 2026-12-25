@@ -81,6 +81,7 @@
     .platform-checkbox-box[data-platform="threads"] { --platform-color: #000; --platform-bg: #000; }
     .platform-checkbox-box[data-platform="twitter"] { --platform-color: #1DA1F2; --platform-bg: #1DA1F2; }
     .platform-checkbox-box[data-platform="facebook"] { --platform-color: #1877F2; --platform-bg: #1877F2; }
+    .youtube-options .yt-note { color: var(--warn); }
     .platform-checkbox-box[data-platform="instagram"] { --platform-color: #E4405F; --platform-bg: #E4405F; }
     
     /* The generator card serves two jobs. The manual tab hides what only a model
@@ -546,7 +547,7 @@
             </div>
         </div>
     </div>
-    <div class="col-md">
+    <div class="col-md mb-3 mb-md-0">
         <div class="card h-100">
             <div class="card-header d-flex justify-content-between align-items-center" style="background: linear-gradient(135deg, #833AB4 0%, #E4405F 100%); color: white;">
                 <strong>📷 Instagram</strong>
@@ -554,6 +555,22 @@
             </div>
             <div class="card-body py-2">
                 <div id="instagram-status-content">
+                    <div class="d-flex align-items-center">
+                        <div class="spinner-border spinner-border-sm text-danger me-2" role="status"></div>
+                        <span>Checking connection...</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center" style="background: linear-gradient(135deg, color-mix(in srgb, var(--youtube) 75%, black) 0%, var(--youtube) 100%); color: white;">
+                <strong>▶️ YouTube</strong>
+                <span id="youtube-status-badge" class="badge bg-secondary">Checking...</span>
+            </div>
+            <div class="card-body py-2">
+                <div id="youtube-status-content">
                     <div class="d-flex align-items-center">
                         <div class="spinner-border spinner-border-sm text-danger me-2" role="status"></div>
                         <span>Checking connection...</span>
@@ -1185,11 +1202,11 @@
             {% set platform = target.platform %}
             {% set meta = PLATFORM_META[platform] %}
             {% set name = target.label if target.show_label else meta.label %}
-            {% set on = platform != 'instagram' and target.is_default %}
+            {% set on = platform not in ('instagram', 'youtube') and target.is_default %}
             <span class="platform-chip {% if on %}is-on{% endif %}"
                   data-platform="{{ platform }}" data-account-id="{{ target.account_id or '' }}">
                 <button type="button" class="chip-toggle" onclick="toggleNewPostPlatform(this)"
-                        title="{{ name }}{% if platform == 'instagram' %}, needs an image or video before it can publish{% endif %}">
+                        title="{{ name }}{% if platform == 'instagram' %}, needs an image or video before it can publish{% elif platform == 'youtube' %}, needs a video before it can publish{% endif %}">
                     <span class="chip-box">{% if on %}✓{% endif %}</span>
                     <span class="chip-icon">{{ meta.icon }}</span>
                     {% if platform != 'twitter' or target.show_label %}<span class="chip-name">{{ name }}</span>{% endif %}
@@ -1315,6 +1332,7 @@
                 <option value="facebook">📘 Facebook</option>
                 <option value="twitter">𝕏 Twitter</option>
                 <option value="instagram">📷 Instagram</option>
+                <option value="youtube">▶️ YouTube</option>
             </select>
             <select class="form-select form-select-sm" style="width: auto;" id="filter-image" onchange="applyPostFilters()">
                 <option value="">All Images</option>
@@ -1454,6 +1472,10 @@
                         <div class="fs-4 fw-bold" style="color: #E4405F;" id="unscheduled-instagram-count">0</div>
                         <div class="small text-muted">Instagram posts</div>
                     </div>
+                    <div class="text-center">
+                        <div class="fs-4 fw-bold" style="color: var(--youtube);" id="unscheduled-youtube-count">0</div>
+                        <div class="small text-muted">YouTube videos</div>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer justify-content-center flex-wrap gap-2">
@@ -1472,6 +1494,9 @@
                 </button>
                 <button type="button" class="btn" style="background-color: #E4405F; color: white;" onclick="queueAllUnscheduled('instagram')">
                     📷 Queue Instagram
+                </button>
+                <button type="button" class="btn" style="background-color: var(--youtube); color: white;" onclick="queueAllUnscheduled('youtube')">
+                    ▶️ Queue YouTube
                 </button>
                 <button type="button" class="btn btn-success" onclick="queueAllBothPlatforms()">
                     🚀 Queue All
@@ -1853,6 +1878,7 @@ let threadsConnected = false;
 let facebookConnected = false;
 let twitterConnected = false;
 let instagramConnected = false;
+let youtubeConnected = false;
 let selectModeActive = false;
 
 // Image lightbox function
@@ -1915,6 +1941,7 @@ document.addEventListener('DOMContentLoaded', function() {
     checkFacebookStatus();
     checkTwitterStatus();
     checkInstagramStatus();
+    checkYouTubeStatus();
     
     // Platform checkbox toggle
     document.querySelectorAll('.platform-checkbox-box').forEach(box => {
@@ -2232,6 +2259,61 @@ async function disconnectInstagram() {
             Insights.toast('Instagram is disconnected.', 'success');
         })
         .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Instagram.'), 'error'));
+}
+
+function checkYouTubeStatus() {
+    fetch('{{ url_for("youtube_status") }}')
+        .then(response => response.json())
+        .then(data => {
+            const badge = document.getElementById('youtube-status-badge');
+            const content = document.getElementById('youtube-status-content');
+
+            if (data.connected) {
+                youtubeConnected = true;
+                badge.className = 'badge bg-success';
+                badge.textContent = 'Connected';
+                content.innerHTML = `
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span><strong>${escapeHtml(data.title || 'YouTube channel')}</strong></span>
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="disconnectYouTube()">Disconnect</button>
+                    </div>
+                `;
+            } else if (data.configured) {
+                badge.className = 'badge bg-warning text-dark';
+                badge.textContent = 'Not Connected';
+                content.innerHTML = `
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span>Connect to post to YouTube</span>
+                        <a href="{{ url_for('youtube_auth') }}" class="btn btn-sm btn-danger">Connect</a>
+                    </div>
+                `;
+            } else {
+                badge.className = 'badge bg-secondary';
+                badge.textContent = 'Not Configured';
+                content.innerHTML = '<small class="text-muted">Set INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET</small>';
+            }
+        })
+        .catch(() => {
+            document.getElementById('youtube-status-badge').textContent = 'Error';
+        });
+}
+
+async function disconnectYouTube() {
+    const sure = await Insights.confirm({
+        title: 'Disconnect YouTube?',
+        body: 'Insights stops posting to every YouTube channel until you connect it again.',
+        confirmLabel: 'Disconnect',
+        danger: true,
+    });
+    if (!sure) return;
+    fetch('{{ url_for("youtube_disconnect") }}', { method: 'POST' })
+        .then(response => {
+            if (!response.ok) throw response;
+            youtubeConnected = false;
+            checkYouTubeStatus();
+            Insights.toast('YouTube is disconnected.', 'success');
+        })
+        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect YouTube.'), 'error'));
 }
 
 function checkTwitterStatus() {
@@ -3197,6 +3279,7 @@ function autoSavePost(postId, element, postType) {
         if (data.success) {
             element.dataset.originalContent = newContent;
             showToast('Post updated!', 'success');
+            if (postType === 'standalone') refreshYoutube(postId);
         } else {
             element.textContent = originalContent;
             showToast('Error: ' + data.error, 'error');
@@ -3888,6 +3971,8 @@ function renderPostVideo(postId, videoUrl, warnings) {
     els.form.classList.add('d-none');
     if (els.progress) els.progress.classList.add('d-none');
     if (els.addBtn) els.addBtn.classList.toggle('d-none', !!videoUrl);
+    const tiktok = document.getElementById(`tiktok-${postId}`);
+    if (tiktok) tiktok.classList.toggle('d-none', !videoUrl);
     els.warnings.replaceChildren();
     (warnings || []).forEach((w) => {
         const li = document.createElement('li');
@@ -3910,6 +3995,7 @@ function sendPostVideo(postId, body, doneMessage) {
                 return false;
             }
             renderPostVideo(postId, data.video_url, data.warnings);
+            refreshYoutube(postId);
             showToast(data.video_url ? doneMessage : 'Video removed!', 'success');
             return true;
         })
@@ -4174,6 +4260,7 @@ function platformConnected(platform) {
         facebook: () => facebookConnected,
         twitter: () => twitterConnected,
         instagram: () => instagramConnected,
+        youtube: () => youtubeConnected,
     }[platform]?.() ?? false;
 }
 
@@ -4223,8 +4310,11 @@ async function publishCardPlatform(postItem, postId, platform, accountId) {
             return false;
         }
         markChipPosted(postItem, platform, postedUrlFrom(platform, data), accountId);
+        if (platform === 'youtube' && postItem) refreshYoutube(postItem.dataset.postId);
         const warning = noteFirstComment(postItem, data.account_label || label, data.first_comment, platform);
         if (warning) Insights.toast(warning, 'warning');
+        // Up, but not as it was asked (YouTube kept it private): said as that, not as a success.
+        if (data.note) { Insights.toast(`${data.account_label || label}: ${data.note}`, 'warning'); return 'noted'; }
         return true;
     } catch (e) {
         Insights.toast(`${label}: ${Insights.explain(e)}`, 'error');
@@ -4251,7 +4341,7 @@ async function refreshCardUsedState(postItem) {
 function postNowConfirmText(platform, label) {
     const extra = platform === 'instagram'
         ? ' Instagram needs an image; one is attached for you if the post has none.'
-        : '';
+        : platform === 'youtube' ? ' The upload takes a minute or two, and YouTube may need a few more before everyone sees it.' : '';
     return { title: `Post to ${label} now?`, body: `It goes live on ${label} at once.${extra}` };
 }
 
@@ -4266,7 +4356,8 @@ async function postNowFromCard(btn, postId, platform, accountId) {
     const posted = await publishCardPlatform(postItem, postId, platform, accountId);
     btn.innerHTML = original;
     btn.disabled = false;
-    if (posted) {
+    if (posted === 'noted') refreshCardUsedState(postItem);
+    else if (posted) {
         // The end of the flow (law 10): what happened, and the next step.
         const live = postItem && postItem.querySelector(`.platform-chip[data-platform="${platform}"] .chip-posted`);
         Insights.done(`Posted to ${label}. It is live now.`, live && live.href
@@ -4306,7 +4397,9 @@ async function publishCardToAll(postId, postIds, postItem) {
             markChipPosted(postItem, r.platform, postedUrlFrom(r.platform, r), r.account_id);
             const warning = noteFirstComment(postItem, r.account_label, r.first_comment, r.platform);
             if (warning) warnings.push(warning);
+            if (r.note) warnings.push(`${r.account_label}: ${r.note}`);
         });
+        if (postItem && (data.results || []).some(r => r.platform === 'youtube')) refreshYoutube(postItem.dataset.postId);
         const failed = (data.results || []).filter(r => !r.success);
         const problems = failed.map(r => `${r.account_label}: ${r.error}`).concat(warnings);
         if (problems.length) {
@@ -4480,6 +4573,84 @@ function igEffectiveFormat(postId) {
 function igRefreshPeople(postId) {
     const col = document.querySelector(`#ig-people-${postId} .ig-reel-tags-col`);
     if (col) col.classList.toggle('d-none', igEffectiveFormat(postId) !== 'reel');
+}
+
+// ---- YouTube: title, who can see it, made for kids ---------------------------
+// The server keeps what was typed even when YouTube would refuse it, and answers
+// with what is still wrong, which the card shows until it is right.
+
+function countYoutubeTitle(postId) {
+    const box = document.getElementById(`youtube-${postId}`);
+    if (!box) return;
+    const length = box.querySelector('.yt-title').value.trim().length, count = box.querySelector('.yt-count');
+    count.textContent = length > 80 ? `(${length} of 100)` : '';
+    count.classList.toggle('text-danger', length > 100);
+}
+
+function showYoutube(postId, yt) {
+    const box = document.getElementById(`youtube-${postId}`);
+    if (!box || !yt) return;
+    const title = box.querySelector('.yt-title');
+    if (document.activeElement !== title) title.value = yt.title;
+    box.querySelector('.yt-privacy').value = yt.privacy;
+    box.querySelector('.yt-kids').checked = yt.made_for_kids;
+    const problem = box.querySelector('.yt-problem'), note = box.querySelector('.yt-note');
+    problem.textContent = yt.problem || '';
+    problem.classList.toggle('d-none', !yt.problem);
+    note.querySelector('span').textContent = yt.note ? `⚠ ${yt.note}` : yt.waiting || '';
+    note.classList.toggle('d-none', !(yt.note || yt.waiting));
+    countYoutubeTitle(postId);
+}
+
+function saveYoutube(postId) {
+    const box = document.getElementById(`youtube-${postId}`), body = new FormData();
+    body.append('title', box.querySelector('.yt-title').value);
+    body.append('privacy', box.querySelector('.yt-privacy').value);
+    body.append('made_for_kids', box.querySelector('.yt-kids').checked ? '1' : '0');
+    body.append('post_ids', cardIdsParam(postId));
+    return fetch(`/compose/post/${postId}/youtube-options`, { method: 'POST', body })
+        .then(res => res.json().then(data => {
+            if (!res.ok || !data.success) throw { status: res.status, error: data.error };
+            showYoutube(postId, data.youtube);
+            if (!data.youtube.problem) Insights.toast('Saved for YouTube.', 'success');
+            return true;
+        }))
+        .catch(error => { Insights.toast(Insights.explain(error, 'The YouTube settings were not saved. They are still here, try again.'), 'error'); return false; });
+}
+
+// Changed in YouTube Studio, or finished by now: ask YouTube how the video stands.
+function checkYoutube(postId, button) {
+    const body = new FormData();
+    body.append('post_ids', cardIdsParam(postId));
+    return Insights.busy(button, fetch(`/compose/post/${postId}/youtube-check`, { method: 'POST', body })
+        .then(res => res.json().then(data => { if (!res.ok || !data.success) throw { status: res.status, error: data.error }; return data; })), { label: 'Checking…' })
+        .then(data => {
+            showYoutube(postId, data.youtube);
+            if (!data.youtube.note && !data.youtube.waiting) Insights.toast('The video is on YouTube as you asked.', 'success');
+        })
+        .catch(error => Insights.toast(Insights.explain(error, 'YouTube could not be asked.'), 'error'));
+}
+
+// The words and the video decide what is still missing, so ask again when either changes.
+function refreshYoutube(postId) {
+    if (!document.getElementById(`youtube-${postId}`)) return Promise.resolve();
+    return fetch(`/compose/post/${postId}/youtube-options?post_ids=${cardIdsParam(postId)}`).then(res => res.ok ? res.json() : null)
+        .then(data => { if (data) showYoutube(postId, data.youtube); }).catch(() => {});
+}
+
+// TikTok takes no posts from a tool like this one, so the clip goes to the owner's phone.
+function sendToTiktok(postId, button) {
+    // ux-confirm-ok: nothing is published. It waits on the owner's own phone page, and "Take off the list" there undoes it.
+    const body = new FormData();
+    body.append('post_id', postId);
+    body.append('post_ids', cardIdsParam(postId));
+    return Insights.busy(button, fetch('/tiktok/send', { method: 'POST', body, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(res => res.json().then(data => { if (!res.ok || !data.success) throw { status: res.status, error: data.error }; return data; })), { label: 'Sending…' })
+        .then(() => {
+            button.textContent = 'Send it again';
+            Insights.done('It is waiting on your phone.', { label: 'Open TikTok page', href: '/tiktok' });
+        })
+        .catch(error => Insights.toast(Insights.explain(error, 'It was not sent to your phone.'), 'error'));
 }
 
 function igHandleList(value) {
@@ -6188,7 +6359,7 @@ let selectAllScope = null;
 // The server's list, so a platform it can schedule is never left out of the
 // bulk queue (X, Facebook and Instagram once were).
 const SCOPE_QUEUEABLE_PLATFORMS = {{ schedulable_platforms | tojson }};
-const SCOPE_POSTABLE_PLATFORMS = ['linkedin', 'threads', 'facebook', 'twitter', 'instagram'];
+const SCOPE_POSTABLE_PLATFORMS = ['linkedin', 'threads', 'facebook', 'twitter', 'instagram', 'youtube'];
 
 // The filter bar's current state. The server reproduces this exact predicate so
 // an across-pages selection matches what the filters say is showing.
@@ -7918,6 +8089,7 @@ function showQueueAllModal() {
     document.getElementById('unscheduled-facebook-count').textContent = PLATFORM_TOTALS.facebook || 0;
     document.getElementById('unscheduled-twitter-count').textContent = PLATFORM_TOTALS.twitter || 0;
     document.getElementById('unscheduled-instagram-count').textContent = PLATFORM_TOTALS.instagram || 0;
+    document.getElementById('unscheduled-youtube-count').textContent = PLATFORM_TOTALS.youtube || 0;
 
     new bootstrap.Modal(document.getElementById('queueAllModal')).show();
 }
@@ -7941,6 +8113,10 @@ async function queueAllUnscheduled(platform) {
     }
     if (platform === 'instagram' && !instagramConnected) {
         Insights.toast('Please connect Instagram first', 'warning');
+        return;
+    }
+    if (platform === 'youtube' && !youtubeConnected) {
+        Insights.toast('Please connect YouTube first', 'warning');
         return;
     }
 
@@ -7980,8 +8156,9 @@ async function queueAllBothPlatforms() {
     const facebookCount = parseInt(document.getElementById('unscheduled-facebook-count').textContent) || 0;
     const twitterCount = parseInt(document.getElementById('unscheduled-twitter-count')?.textContent) || 0;
     const instagramCount = parseInt(document.getElementById('unscheduled-instagram-count')?.textContent) || 0;
+    const youtubeCount = parseInt(document.getElementById('unscheduled-youtube-count')?.textContent) || 0;
 
-    if (linkedinCount === 0 && threadsCount === 0 && facebookCount === 0 && twitterCount === 0 && instagramCount === 0) {
+    if (linkedinCount === 0 && threadsCount === 0 && facebookCount === 0 && twitterCount === 0 && instagramCount === 0 && youtubeCount === 0) {
         showToast('No unscheduled posts to queue', 'warning');
         return;
     }
@@ -8004,6 +8181,10 @@ async function queueAllBothPlatforms() {
     }
     if (instagramCount > 0 && !instagramConnected) {
         Insights.toast('Please connect Instagram first to queue Instagram posts', 'warning');
+        return;
+    }
+    if (youtubeCount > 0 && !youtubeConnected) {
+        Insights.toast('Please connect YouTube first to queue YouTube videos', 'warning');
         return;
     }
     
@@ -8050,6 +8231,14 @@ async function queueAllBothPlatforms() {
         const instagramResult = await queuePlatformPosts('instagram');
         totalSuccess += instagramResult.success;
         totalFail += instagramResult.fail;
+    }
+
+    // Queue YouTube posts
+    if (youtubeCount > 0 && youtubeConnected) {
+        showToast(`Adding ${youtubeCount} YouTube videos to queue...`, 'info');
+        const youtubeResult = await queuePlatformPosts('youtube');
+        totalSuccess += youtubeResult.success;
+        totalFail += youtubeResult.fail;
     }
 
     if (totalFail === 0) {
@@ -9180,6 +9369,7 @@ const platformCharLimits = {
     linkedin: 3000,
     facebook: 5000,
     instagram: 2200,
+    youtube: 5000,
 };
 
 // ============ Writing a new post ============

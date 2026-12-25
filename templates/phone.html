@@ -1,0 +1,173 @@
+<!doctype html>
+{# The page the owner's phone opens for TikTok. It stands alone: no sign-in, no menu, and
+   nothing on it leads into Insights. Its address holds the key (tiktok_handoff.py).
+
+   On a secure address the phone hands the video to TikTok itself. On a plain one browsers
+   do not allow that, nor the clipboard, so the video is saved and the text copied the
+   older way. #}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-title" content="To TikTok">
+<title>To TikTok</title>
+<link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}">
+<style>
+    :root { --ink: #1F1B2E; --muted: #6B6680; --line: #E7E4F0; --canvas: #F6F5FA; --surface: #ffffff; --brand: #6D28D9; --brand-soft: #F5F3FF; --ok: #15803D; --danger: #B91C1C; color-scheme: light; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; padding: max(1rem, env(safe-area-inset-top)) 1rem calc(2rem + env(safe-area-inset-bottom)); background: var(--canvas); color: var(--ink); font: 17px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 30rem; margin: 0 auto; }
+    h1 { font-size: 1.5rem; margin: .25rem 0 1rem; }
+    article { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 1rem; margin-bottom: 1rem; }
+    video { display: block; width: 100%; height: 36vh; height: 36svh; border-radius: 12px; background: #000; }
+    .words { white-space: pre-line; overflow-wrap: anywhere; margin: .9rem 0 0; padding: .75rem; background: var(--canvas); border-radius: 12px; -webkit-user-select: text; user-select: text; }
+    .step { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 52px; margin-top: .6rem; padding: .6rem 1rem; border: 2px solid var(--brand); border-radius: 12px; background: var(--surface); color: var(--brand); font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
+    .step.is-next { background: var(--brand); color: #ffffff; }
+    .step.is-done { border-color: var(--line); color: var(--ok); }
+    .step:disabled { opacity: .7; }
+    .step:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+    .hint { color: var(--muted); font-size: .92rem; margin: .5rem 0 0; }
+    .wrong { color: var(--danger); margin: .5rem 0 0; }
+    .gone span { min-width: 0; overflow-wrap: anywhere; }
+    .gone { display: flex; justify-content: space-between; align-items: center; gap: 1rem; color: var(--ok); font-weight: 600; }
+    .undo { flex: none; min-height: 44px; padding: 0 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--brand); font: inherit; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+    <h1>To TikTok</h1>
+    <p id="none"{% if waiting %} hidden{% endif %}>Nothing is waiting. Send a video from Insights on your computer, and it shows up here.</p>
+    {% for item in waiting %}
+    <article data-id="{{ item.id }}" data-mb="{{ item.mb }}">
+        <div class="todo">
+            <video src="{{ url_for('phone_video', key=key, item_id=item.id) }}#t=0.5" controls playsinline preload="metadata" aria-label="{{ item.title }}"></video>
+            {% if item.problem %}<p class="hint">{{ item.problem }}</p>{% endif %}
+            <button type="button" class="step" data-step="copy">1. Copy the text</button>
+            <button type="button" class="step" data-step="share" hidden>2. Share the video</button>
+            <a class="step" data-step="save" href="{{ url_for('phone_video', key=key, item_id=item.id, save=1) }}" download="{{ (item.title or 'video')|replace('/', ' ') }}.mp4" hidden>2. Save the video</a>
+            <button type="button" class="step" data-step="posted">3. I posted it</button>
+            <p class="wrong" role="alert" hidden></p>
+            <p class="hint" role="status"></p>
+            <div class="words">{{ item.text }}</div>
+        </div>
+        <div class="gone" hidden><span>✓ Posted: {{ item.title }}</span><button type="button" class="undo">Undo</button></div>
+    </article>
+    {% endfor %}
+</main>
+<script>
+// Whether this phone can hand a video to another app from this page.
+const CAN_SHARE = (() => {
+    try { return !!navigator.canShare && navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.mp4', { type: 'video/mp4' })] }); } catch (_) { return false; }
+})();
+const IPHONE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const HINTS = {
+    copy: '',
+    share: 'Choose TikTok in the list. If it is not there, choose Save Video and pick it in TikTok.',
+    save: IPHONE ? 'When Safari asks, tap Download.' : 'It lands in your downloads.',
+    posted: 'In TikTok, paste the text and post. Then come back here.',
+    find: IPHONE ? 'The video is in Safari\'s menu, left of the address, under Downloads. Open it, tap Share at the bottom (tap the video once if you see no buttons), and choose TikTok or Save Video.' : 'The video is in your downloads. Pick it in TikTok.',
+};
+const kept = id => `to-tiktok-${id}`;
+const recall = id => { try { return JSON.parse(localStorage.getItem(kept(id))) || {}; } catch (_) { return {}; } };
+const keep = (id, did) => { try { localStorage.setItem(kept(id), JSON.stringify(did)); } catch (_) { /* a private window */ } };
+
+// Copies without the clipboard permission too, which a plain address does not get.
+async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) { try { await navigator.clipboard.writeText(text); return true; } catch (_) { /* try the older way */ } }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    document.body.append(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    let done = false;
+    try { done = document.execCommand('copy'); } catch (_) { done = false; }
+    area.remove();
+    return done;
+}
+
+document.querySelectorAll('article').forEach(card => {
+    const id = card.dataset.id, find = name => card.querySelector(`[data-step=${name}]`);
+    const say = card.querySelector('[role=status]'), wrong = card.querySelector('.wrong'), take = CAN_SHARE ? 'share' : 'save';
+    const did = recall(id), words = card.querySelector('.words').textContent;
+    const buttons = { copy: find('copy'), [take]: find(take), posted: find('posted') };
+    buttons[take].hidden = false;
+    let file = null, fetching = null;
+
+    // One next step stands out; the ones done say so, and can be done again.
+    function show() {
+        const next = !did.copy ? 'copy' : !did.take ? take : 'posted';
+        buttons.copy.textContent = did.copy ? '✓ Text copied' : '1. Copy the text';
+        if (!fetching) buttons[take].textContent = `${did.take ? '✓' : '2.'} ${take === 'share' ? 'Share' : 'Save'} the video${did.take ? ' again' : file || take === 'save' ? '' : ` (${Math.max(1, Math.round(card.dataset.mb))} MB)`}`;
+        Object.entries(buttons).forEach(([name, button]) => {
+            button.classList.toggle('is-next', name === next);
+            button.classList.toggle('is-done', name === 'copy' ? !!did.copy : name === take && !!did.take);
+        });
+        // A saved video still has to be found, so that stays on the page until it is posted.
+        say.textContent = next === 'posted' && take === 'save' ? `${HINTS.find} ${HINTS.posted}` : HINTS[next];
+    }
+    const failed = text => { wrong.textContent = text; wrong.hidden = !text; };
+
+    // The whole video has to be here before the phone lets a tap share it.
+    function bring() {
+        if (file || fetching) return fetching || Promise.resolve();
+        failed('');
+        fetching = (async () => {
+            const res = await fetch(card.querySelector('video').src.split('#')[0]);
+            if (!res.ok) throw new Error('refused');
+            const total = Number(res.headers.get('Content-Length')) || card.dataset.mb * 1048576, pieces = [], reader = res.body.getReader();
+            for (let got = 0; ;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                pieces.push(value);
+                got += value.length;
+                buttons.share.textContent = `Getting the video, ${Math.min(99, Math.round(got / total * 100))}%`;
+            }
+            file = new File(pieces, 'video.mp4', { type: 'video/mp4' });
+        })().catch(() => { failed('The video did not arrive. Check your connection, then tap Share again.'); }).finally(() => { fetching = null; show(); });
+        return fetching;
+    }
+
+    buttons.copy.addEventListener('click', async () => {
+        if (await copyText(words)) { did.copy = true; keep(id, did); failed(''); if (take === 'share') bring(); show(); }
+        else failed('It could not be copied. Press and hold the text, then choose Copy.');
+    });
+    buttons[take].addEventListener('click', async () => {
+        if (take === 'save') { did.take = true; keep(id, did); setTimeout(show, 400); return; }
+        if (!file) { await bring(); if (!file) return; }
+        try {
+            await navigator.share({ files: [file] });
+            did.take = true;
+            keep(id, did);
+            failed('');
+        } catch (error) {
+            if (error.name === 'NotAllowedError') say.textContent = 'It is here now. Tap Share the video once more.';
+            else if (error.name !== 'AbortError') { failed('Your phone could not share it. Save it instead.'); find('save').hidden = false; }
+            if (error.name === 'NotAllowedError') return;
+        }
+        show();
+    });
+    async function mark(posted) {
+        const body = new FormData();
+        body.append('posted', posted ? '1' : '0');
+        const res = await fetch(`{{ url_for('phone_page', key=key) }}/${id}`, { method: 'POST', body, headers: { 'X-Requested-With': 'XMLHttpRequest' } }).catch(() => null);
+        if (!res || !res.ok) { failed('That was not saved. Check your connection and tap again.'); return; }
+        failed('');
+        card.querySelector('.todo').hidden = posted;
+        card.querySelector('.gone').hidden = !posted;
+        card.querySelector('video').pause();
+    }
+    buttons.posted.addEventListener('click', () => mark(true));
+    card.querySelector('.undo').addEventListener('click', () => mark(false));
+    show();
+});
+
+// Coming back to an empty page looks again for something new.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.querySelector('.todo:not([hidden])')) window.location.reload(); });
+</script>
+</body>
+</html>

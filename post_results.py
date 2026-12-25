@@ -34,12 +34,13 @@ import requests
 import database
 import outreach_social
 import social_publisher
+import youtube_client
 
 logger = logging.getLogger(__name__)
 
 TIMEOUT = (5, 20)
-READABLE = ("threads", "instagram", "facebook", "twitter")
-NAMES = {**outreach_social.PLATFORM_NAMES, "linkedin": "LinkedIn"}
+READABLE = ("threads", "instagram", "facebook", "twitter", "youtube")
+NAMES = {**outreach_social.PLATFORM_NAMES, "linkedin": "LinkedIn", "youtube": "YouTube"}
 
 # Hours after a post goes out at which it is read. X charges for every post read,
 # so it is read twice: once when most of its views are in, and once at the end.
@@ -54,6 +55,7 @@ RESULTS_SCOPES = {
     "threads": ["threads_manage_insights"],
     "instagram": ["instagram_business_manage_insights"],
     "facebook": ["read_insights", "pages_read_engagement"],
+    "youtube": [youtube_client.READ_SCOPE],
 }
 
 LINKEDIN_WHY = ("LinkedIn only gives a member's post numbers to apps it has approved for its "
@@ -63,6 +65,11 @@ LINKEDIN_WHY = ("LinkedIn only gives a member's post numbers to apps it has appr
 # holds whichever one X applies.
 X_COST_PER_POST = 0.005
 X_BATCH = 100
+
+# YouTube lets an app keep a channel's numbers for 30 days. Older ones are dropped, and
+# with them gone the video is due a reading again, so what is shown is never stale.
+YOUTUBE_KEEP_DAYS = 30
+YOUTUBE_BATCH = 50
 
 STATE_KEY = "results_state"
 # How long to leave an account alone after it refused, in hours.
@@ -195,6 +202,9 @@ def id_from_link(platform: str, link: str | None) -> str | None:
         return link if link.startswith("urn:li:") else None
     if platform == "twitter":
         match = re.search(r"/status/(\d+)", link)
+        return match.group(1) if match else None
+    if platform == "youtube":
+        match = re.search(r"[?&]v=([\w-]{6,20})", link)
         return match.group(1) if match else None
     if platform == "facebook":
         match = re.search(r"facebook\.com/(\d+)/(?:posts|videos)/(\d+)", link)
@@ -359,6 +369,7 @@ def collect(limit: int = 60, now: datetime | None = None, force: bool = False,
         db_path = db_path or database.DB_PATH
         now = now or datetime.now(timezone.utc)
         totals = {"read": 0, "left": 0}
+        database.forget_youtube_numbers(older_than_days=YOUTUBE_KEEP_DAYS, db_path=db_path)
         for account in database.list_social_accounts(db_path=db_path):
             if account["platform"] not in READABLE:
                 continue
@@ -380,7 +391,7 @@ def _collect_account(account, limit, now, db_path) -> tuple:
     if platform == "twitter" and not get_state(db_path)["x_daily_limit"]:
         return 0, 0  # off until the owner says what it may cost
 
-    _client, token, _account, failure = social_publisher.session(platform, account_id, db_path=db_path)
+    client, token, _account, failure = social_publisher.session(platform, account_id, db_path=db_path)
     if failure:
         state = "needs_reconnect" if failure["needs_reconnect"] else "error"
         message = f"The {NAMES[platform]} connection has expired." if failure["needs_reconnect"] else failure["error"]
@@ -392,8 +403,11 @@ def _collect_account(account, limit, now, db_path) -> tuple:
         recover_ids(platform, account_id, token, db_path)
         due = [p for p in database.list_published_posts(platform, db_path=db_path)
                if p["account_id"] == account_id and due_checkpoint(p, now) is not None]
-        reader = _collect_x if platform == "twitter" else _collect_meta
-        read, note = reader(platform, token, due, limit, now, db_path)
+        if platform == "youtube":
+            read, note = _collect_youtube(client, token, due, limit, now, db_path), None
+        else:
+            reader = _collect_x if platform == "twitter" else _collect_meta
+            read, note = reader(platform, token, due, limit, now, db_path)
         _save_account_state(platform, account_id, note or "ok", "", db_path)
     except Refused as refused:
         read = getattr(refused, "read", 0)
@@ -457,6 +471,31 @@ def _collect_x(platform, token, due, limit, now, db_path) -> tuple:
                                           note="no answer", db_path=db_path)
         read += len(batch)
     return read, None
+
+
+def _collect_youtube(client, token, due, limit, now, db_path) -> int:
+    """Read videos fifty at a time. One YouTube no longer lists is gone."""
+    read = 0
+    for start in range(0, min(len(due), max(limit, YOUTUBE_BATCH)), YOUTUBE_BATCH):
+        batch = due[start:start + YOUTUBE_BATCH]
+        try:
+            found = client.look_at(token["access_token"], [post["platform_post_id"] for post in batch])
+        except youtube_client.YouTubeError as exc:
+            refused = Refused("needs_reconnect" if exc.needs_reconnect else "error" if exc.permanent else "rate_limited", str(exc))
+            refused.read = read
+            raise refused from exc
+        for post in batch:
+            numbers, status = found.get(post["platform_post_id"]) or (None, None)
+            _options, state = database.get_youtube_details(post["standalone_post_id"], db_path=db_path)
+            if state.get("id") == post["platform_post_id"]:     # a video made public since is no longer shown as private
+                now_is = youtube_client.seen_again(state, status)
+                if now_is != state:
+                    database.set_youtube_state(post["standalone_post_id"], now_is, db_path=db_path)
+            count = lambda name: int(numbers[name]) if str(numbers.get(name) or "").isdigit() else None
+            _store(post, now, None if numbers is None else (
+                {"views": count("viewCount"), "likes": count("likeCount"), "comments": count("commentCount")}, numbers), db_path)
+        read += len(batch)
+    return read
 
 
 def enabled() -> bool:

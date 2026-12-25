@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Set up YouTube | Insights{% endblock %}
+{% block header %}Set up YouTube{% endblock %}
+{% block subtitle %}<p class="page-subtitle">YouTube wants every app to have a Google project. Yours is free, takes about ten minutes, and you do it once.</p>{% endblock %}
+{% block page_actions %}<a class="btn btn-outline-secondary" href="{{ url_for('accounts_page') }}">All accounts</a>{% endblock %}
+
+{% block content %}
+<style>
+    .setup { max-width: 48rem; }
+    .setup-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.25rem; }
+    .setup-card + .setup-card { margin-top: 1rem; }
+    .setup-card h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+    .setup-card ol, .setup-card ul { margin: 0; padding-left: 1.25rem; }
+    .setup-card li + li { margin-top: .4rem; }
+    .setup-copy { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .4rem 0; }
+    .setup-copy code { background: var(--canvas); border: 1px solid var(--line); border-radius: 6px; padding: .45rem .6rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+</style>
+<div class="setup">
+    {% if configured %}
+    <div class="setup-card">
+        <h2>{% if connected %}{{ connected|length }} channel{{ '' if connected|length == 1 else 's' }} connected{% else %}Your Google project is set up{% endif %}</h2>
+        <p>{% if connected %}{{ connected|map(attribute='label')|join(', ') }}.{% else %}Sign in with the Google account that has your channel.{% endif %}
+            Google will say it has not verified this app. That is expected, because the app is your own: press <strong>Advanced</strong>, then
+            <strong>Go to</strong> your app's name, and tick every box it shows.</p>
+        <a class="btn {{ 'btn-outline-primary' if connected else 'btn-primary btn-lg' }}" href="{{ url_for('youtube_auth', **{'return': 'accounts'}) }}">{{ 'Connect another channel' if connected else 'Connect my channel' }}</a>
+    </div>
+    {% endif %}
+
+    <div class="setup-card">
+        <h2>1. Make the project</h2>
+        <ol>
+            <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud: New project</a>. Name it, for example, Insights, and press Create.</li>
+            <li>With that project chosen at the top, open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a> and press <strong>Enable</strong>.</li>
+        </ol>
+    </div>
+    <div class="setup-card">
+        <h2>2. Say who it is for</h2>
+        <ol>
+            <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> and press <strong>Get started</strong>. Give the app a name and your email address, choose <strong>External</strong>, and finish.</li>
+            <li>Open <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a> and press <strong>Publish app</strong>, so it says <strong>In production</strong>.
+                Left on Testing, Google signs you out every seven days and your posts stop.</li>
+        </ol>
+    </div>
+    <div class="setup-card">
+        <h2>3. Get its two keys</h2>
+        <ol>
+            <li>Open <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Clients</a>, press <strong>Create client</strong> and choose <strong>Web application</strong>.</li>
+            <li>Under <strong>Authorized redirect URIs</strong>, add exactly this:
+                <div class="setup-copy"><code id="redirect">{{ redirect_uri }}</code><button type="button" class="btn btn-outline-secondary" data-copy="redirect">Copy</button></div></li>
+            <li>Press <strong>Create</strong>. Google shows a client ID and a client secret. It shows the secret only once.</li>
+        </ol>
+    </div>
+    <div class="setup-card">
+        <h2>4. Give them to Insights</h2>
+        <ol>
+            <li>Add these two lines to the file <code>.env</code> in the Insights folder, with your keys:
+                <div class="setup-copy"><code id="lines">YOUTUBE_CLIENT_ID=your-client-id
+YOUTUBE_CLIENT_SECRET=your-client-secret</code><button type="button" class="btn btn-outline-secondary" data-copy="lines">Copy</button></div></li>
+            <li>Restart Insights and come back to this page. A button to connect your channel will be at the top.</li>
+        </ol>
+    </div>
+    <div class="setup-card">
+        <h2>What Insights does with it</h2>
+        <ul>
+            <li>It uploads the videos you post or queue, and reads their views, likes and comments. It cannot change or delete anything on your channel.</li>
+            <li>YouTube allows 100 uploads a day from a project. Your videos can be public right away.</li>
+            <li>Insights uses YouTube's API services. <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube's Terms</a> and
+                <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google's Privacy Policy</a> apply. Everything stays on your computer, numbers are read again
+                or deleted after 30 days, and Disconnect takes the permission back. You can also do that in
+                <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener">your Google account</a>.</li>
+        </ul>
+    </div>
+</div>
+<script>
+document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', () => {
+    navigator.clipboard.writeText(document.getElementById(button.dataset.copy).textContent)
+        .then(() => Insights.toast('Copied.', 'success')).catch(() => Insights.toast('Select the text and copy it by hand.', 'warning'));
+}));
+</script>
+{% endblock %}

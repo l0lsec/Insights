@@ -36,6 +36,7 @@ from flask import (
     abort,
     g,
     has_request_context,
+    make_response,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -351,9 +352,12 @@ import document_extractor
 import graphics
 import month_plan
 import post_results
+import qr
 import speech
+import tiktok_handoff
 import video_render
 import video_studio
+import youtube_client
 from starter_prompts import grouped_starter_prompts
 import linkedin_client
 from linkedin_client import (
@@ -509,12 +513,16 @@ def allowed_video_file(filename):
 # the health check). Mutating (non-GET) requests are recorded in
 # activity_log via after_request; named auth events use log_event().
 
-PUBLIC_ENDPOINTS = {"login", "signup", "logout", "health"}
+PUBLIC_ENDPOINTS = {"login", "signup", "logout", "health",
+                    # The page the owner's phone opens for TikTok. Each checks the key in its
+                    # own address, and answers 404 without it (see _phone_item).
+                    "phone_page", "phone_video", "phone_mark", "phone_hello"}
 
 # Auto-tracking writes a row for every non-GET request, but we suppress
 # rows for these endpoints because they're either covered by an explicit
 # log_event() call or aren't interesting in the audit log.
-SKIP_TRACK_ENDPOINTS = {"login", "logout", "signup", "health"}
+# The phone's address holds a key, which does not belong in a log; it logs its own event.
+SKIP_TRACK_ENDPOINTS = {"login", "logout", "signup", "health", "phone_mark"}
 
 
 def _is_static_endpoint(endpoint: str | None) -> bool:
@@ -3268,6 +3276,7 @@ PLATFORM_CLIENTS = {
     'twitter': get_twitter_client,
     'facebook': get_facebook_client,
     'instagram': get_instagram_client,
+    'youtube': youtube_client.get_youtube_client,
 }
 
 
@@ -3335,6 +3344,7 @@ _PLATFORM_TOKEN_GETTERS = {
     'twitter': get_twitter_token,
     'facebook': get_facebook_token,
     'instagram': get_instagram_token,
+    'youtube': database.get_youtube_token,
 }
 
 
@@ -3364,6 +3374,8 @@ def _accounts_payload():
             'configured': _platform_is_configured(platform),
             'accounts': accounts,
             'connect_url': f'/{platform}/auth?return=accounts',
+            # YouTube is the one whose keys take a dozen steps on somebody else's site.
+            'setup_url': url_for('youtube_setup') if platform == 'youtube' else None,
         })
     return {
         'platforms': platforms,
@@ -3415,6 +3427,19 @@ def _oauth_return_redirect(fallback_url):
     return redirect(fallback_url)
 
 
+def _let_go(account) -> None:
+    """What a platform asks for before an account is forgotten here.
+
+    YouTube wants its permission handed back at Google and the channel's numbers deleted.
+    """
+    if account['platform'] != 'youtube':
+        return
+    token = database.get_youtube_token(account['id'])
+    if token and not youtube_client.get_youtube_client().revoke(token['refresh_token'] or token['access_token']):
+        app.logger.warning("Google did not confirm that YouTube account %s was let go", account['id'])
+    database.forget_youtube_numbers(account['id'])
+
+
 def _disconnect_platform(platform):
     """Disconnect one named account, or every account on the platform.
 
@@ -3433,6 +3458,7 @@ def _disconnect_platform(platform):
         if not account or account['platform'] != platform:
             return jsonify({"error": "Account not found"}), 404
         label = account_label(account)
+        _let_go(account)
         delete_social_account(account_id)
         return jsonify({
             "success": True,
@@ -3441,6 +3467,7 @@ def _disconnect_platform(platform):
         })
 
     for account in list_social_accounts(platform):
+        _let_go(account)
         delete_social_account(account['id'])
     _PLATFORM_TOKEN_DELETERS[platform]()
     return jsonify({
@@ -3456,6 +3483,7 @@ _PLATFORM_TOKEN_DELETERS = {
     'twitter': delete_twitter_token,
     'facebook': delete_facebook_token,
     'instagram': delete_instagram_token,
+    'youtube': database.delete_youtube_token,
 }
 
 
@@ -3574,6 +3602,7 @@ def accounts_disconnect(account_id: int):
             delete_scheduled_post(entry['id'])
             removed += 1
 
+    _let_go(account)
     delete_social_account(account_id)
     return jsonify({
         "success": True,
@@ -4725,6 +4754,151 @@ def video_clip_compose(clip_id):
     return _video_changed(project['id'], left_out=done['left_out'], card=url_for('compose_page', card=done['post_id']))
 
 
+# ── TikTok: ready on the owner's phone ──────────────────────────────────────
+#
+# tiktok_handoff.py keeps what is waiting. /tiktok is the owner's page on the
+# computer; /phone/<key> is the one their phone opens, which needs no sign-in.
+
+
+def _tiktok_view(item) -> dict:
+    return {**{k: item[k] for k in ('id', 'title', 'text', 'status', 'posted_at')}, "mb": round((item['size_bytes'] or 0) / video_media.MB, 1),
+            "file": bool(item['file']), "problem": tiktok_handoff.text_problem(item['text'])}
+
+
+@app.route('/tiktok')
+def tiktok_page():
+    """The QR code for the phone, what is waiting there, and what was posted."""
+    return render_template('tiktok.html', waiting=[_tiktok_view(i) for i in database.list_handoffs('waiting')],
+                           posted=[_tiktok_view(i) for i in database.list_handoffs('posted', limit=20)], key=tiktok_handoff.key())
+
+
+@app.route('/tiktok/address')
+def tiktok_address():
+    """The address for the phone. Asked by the page after it opens, because finding one that answers can take a few seconds."""
+    found = tiktok_handoff.find_address(int(request.environ.get('SERVER_PORT') or os.environ.get('PORT', 5001)))
+    return jsonify({**found, "code": qr.svg(found['url'], "QR code for your phone") if found['url'] else None})
+
+
+def _tiktok_request():
+    """The refusal for a request that did not come from Insights' own pages, or None."""
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return jsonify({"error": "Use the TikTok page for this"}), 400
+    return None
+
+
+@app.route('/tiktok/send', methods=['POST'])
+def tiktok_send():
+    """Put a card's video, or a finished clip, on the phone's list."""
+    refused = _tiktok_request()
+    if refused:
+        return refused
+    post_id, clip_id = request.form.get('post_id', type=int), request.form.get('clip_id', type=int)
+    try:
+        if clip_id:
+            clip = database.get_video_clip(clip_id)
+            project = database.get_video_project(clip['project_id']) if clip else None
+            if not project:
+                return jsonify({"error": "That clip is no longer there."}), 404
+            if not video_studio.is_current(project, clip):
+                raise tiktok_handoff.HandoffError("This clip changed since it was made. Make it again first.")
+            sent = tiktok_handoff.send(clip['post'], file=video_studio.file_of(project, clip['file']), title=clip['title'] or project['name'],
+                                       post_id=clip['standalone_post_id'], clip_id=clip_id)
+        else:
+            post = get_standalone_post(post_id) if post_id else None
+            if not post:
+                return jsonify({"error": "Post not found"}), 404
+            # The whole card, because the row it is drawn from changes when another platform is ticked.
+            card_ids = [row['id'] for row in _card_rows(post, _requested_post_ids(post_id))]
+            sent = tiktok_handoff.send(post['content'], video_url=_row_video(post) or None, post_id=post_id, instead_of=card_ids)
+    except tiktok_handoff.HandoffError as exc:
+        return jsonify({"error": str(exc)}), 422
+    return jsonify({"success": True, "id": sent})
+
+
+@app.route('/tiktok/<int:item_id>/<any(posted, waiting, delete):what>', methods=['POST'])
+def tiktok_mark(item_id, what):
+    """Say on the computer that a video was posted, take that back, or take it off the list."""
+    refused = _tiktok_request()
+    if refused:
+        return refused
+    item = database.get_handoff(item_id)
+    if not item:
+        return jsonify({"error": "That video is no longer on the list."}), 404
+    if what == 'delete':
+        tiktok_handoff.remove(item)
+    else:
+        tiktok_handoff.mark(item, what == 'posted')
+    return jsonify({"success": True})
+
+
+@app.route('/tiktok/new-link', methods=['POST'])
+def tiktok_new_link():
+    """Replace the phone's address. The old one stops working."""
+    refused = _tiktok_request()
+    if refused:
+        return refused
+    tiktok_handoff.new_key()
+    return jsonify({"success": True})
+
+
+def _phone_item(key, item_id=None):
+    """The hand-off a phone asks for, or None for the page itself. A wrong key finds nothing, not even that there is something."""
+    if not tiktok_handoff.is_key(key):
+        abort(404)
+    if item_id is None:
+        return None
+    item = database.get_handoff(item_id)
+    if not item or not item['file']:
+        abort(404)
+    return item
+
+
+def _phone_answer(response):
+    """The address is the key, so it is not passed on, kept or listed."""
+    response = make_response(response)
+    response.headers.update({"Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store"})
+    return response
+
+
+@app.route('/phone/<key>')
+def phone_page(key):
+    """What is waiting for TikTok, made for a thumb."""
+    _phone_item(key)
+    return _phone_answer(render_template('phone.html', key=key, waiting=[_tiktok_view(i) for i in database.list_handoffs('waiting')]))
+
+
+@app.route('/phone/<key>/hello')
+def phone_hello(key):
+    """How Insights checks that an address leads to itself."""
+    _phone_item(key)
+    return _phone_answer(jsonify({"insights": "phone"}))
+
+
+@app.route('/phone/<key>/<int:item_id>.mp4')
+def phone_video(key, item_id):
+    """A waiting video, to play in pieces or, with ``save``, to keep."""
+    item = _phone_item(key, item_id)
+    if item['status'] != 'waiting':
+        abort(404)
+    path = tiktok_handoff.path_of(item)
+    name = (secure_filename(item['title'] or '') or 'video')[:60] + '.mp4'
+    response = send_from_directory(os.path.dirname(path), os.path.basename(path), as_attachment=bool(request.args.get('save')), download_name=name)
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@app.route('/phone/<key>/<int:item_id>', methods=['POST'])
+def phone_mark(key, item_id):
+    """"I posted it", and its Undo."""
+    item = _phone_item(key, item_id)
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return jsonify({"error": "Use the page for this"}), 400
+    posted = request.form.get('posted') == '1'
+    tiktok_handoff.mark(item, posted)
+    log_activity("tiktok_posted" if posted else "tiktok_not_posted", details=item['title'])
+    return _phone_answer(jsonify({"success": True}))
+
+
 # ── Results: what worked, and when to post more of it ───────────────────────
 #
 # post_results.py reads the numbers and works out what they say; these routes
@@ -4963,6 +5137,7 @@ _CONNECT_PLATFORMS = {
     'instagram': ('Instagram', 'Meta for Developers app dashboard', 'INSTAGRAM_SCOPES'),
     'facebook': ('Facebook', 'Meta for Developers app dashboard', 'FACEBOOK_SCOPES'),
     'twitter': ('X', 'X Developer Portal', 'TWITTER_SCOPES'),
+    'youtube': ('YouTube', 'Google Cloud console', 'YOUTUBE_SCOPES'),
 }
 # What each platform sends back when the person cancels or declines.
 _CONNECT_CANCELLED = ('access_denied', 'user_cancelled_authorize', 'user_cancelled_login')
@@ -6164,6 +6339,90 @@ def compose_post_to_twitter(post_id: int):
 
 
 # ============================================================================
+# YouTube Routes
+# ============================================================================
+
+
+@app.route('/youtube/setup')
+def youtube_setup():
+    """How to give Insights a Google project of the owner's own, step by step."""
+    client = youtube_client.get_youtube_client()
+    return render_template('youtube_setup.html', configured=client.is_configured(), redirect_uri=client.redirect_uri,
+                           connected=[account_summary(a) for a in list_social_accounts('youtube')],
+                           scopes=youtube_client.YOUTUBE_SCOPES.replace(',', ' ').split())
+
+
+@app.route('/youtube/status')
+def youtube_status():
+    """Check the YouTube connection. The hourly renewal is not a problem, so it is not reported as one."""
+    if not youtube_client.get_youtube_client().is_configured():
+        return jsonify({"connected": False, "configured": False, "message": "YouTube needs a Google project of your own first."})
+    token = database.get_youtube_token()
+    if not token:
+        return jsonify({"connected": False, "configured": True, "message": "Not connected to YouTube"})
+    return jsonify({"connected": True, "configured": True, "title": token['title'], "handle": token['handle'],
+                    "thumbnail_url": token['thumbnail_url'], "accounts": _platform_accounts_json('youtube')})
+
+
+@app.route('/youtube/auth')
+def youtube_auth():
+    """Start signing in to a YouTube channel."""
+    client = youtube_client.get_youtube_client()
+    if not client.is_configured():
+        return redirect(url_for('youtube_setup'))
+    auth_url, state, verifier = client.get_authorization_url()
+    session['youtube_oauth_state'], session['youtube_code_verifier'] = state, verifier
+    _remember_oauth_return()
+    return redirect(auth_url)
+
+
+@app.route('/youtube/callback')
+def youtube_callback():
+    """Google sends the owner back here after the sign-in."""
+    error = request.args.get('error')
+    if error:
+        app.logger.error("YouTube OAuth error: %s", error)
+        return _connect_refused('youtube', error, request.args.get('error_description') or error)
+    expected, verifier = session.pop('youtube_oauth_state', None), session.pop('youtube_code_verifier', None)
+    if not expected or not verifier or expected != request.args.get('state'):
+        return _connect_stale('youtube')
+    if not request.args.get('code'):
+        return _connect_no_code('youtube')
+    client = youtube_client.get_youtube_client()
+    try:
+        answer = client.exchange_code_for_token(request.args['code'], verifier)
+        # Google lets people untick permissions one by one. Half of them is not a connection.
+        missing = {youtube_client.UPLOAD_SCOPE, youtube_client.READ_SCOPE} - set((answer.get('scope') or '').split())
+        if missing or not answer.get('refresh_token'):
+            client.revoke(answer.get('refresh_token') or answer['access_token'])
+            return _connect_error('youtube', "Insights did not get everything it needs, so nothing was connected.", steps=[
+                "Press Try again.", "On Google's page, tick every box: uploading videos, and seeing your YouTube account.",
+                "Then press Continue."])
+        channel = client.get_channel(answer['access_token'])
+        if channel is None:
+            client.revoke(answer['refresh_token'])
+            return _connect_error('youtube', "This Google account has no YouTube channel, so nothing was connected.", steps=[
+                "Make a channel on youtube.com, or choose another account.", "Then press Try again."])
+        session.pop('oauth_new_login', None)
+        database.save_youtube_token(answer['access_token'], answer['refresh_token'],
+                                    youtube_client.calculate_token_expiry(answer.get('expires_in', 3600)), channel)
+    except youtube_client.YouTubeError as exc:
+        app.logger.warning("YouTube sign-in failed: %s", exc)
+        return _connect_error('youtube', f"Insights could not finish connecting YouTube. {exc}")
+    except Exception as exc:  # noqa: BLE001
+        app.logger.exception("YouTube OAuth exchange failed")
+        return _connect_failed('youtube', social_publisher.redact_secrets(exc))
+    app.logger.info("YouTube connected: %s", channel['id'])
+    return _oauth_return_redirect(url_for('accounts_page') + '?connected=1')
+
+
+@app.route('/youtube/disconnect', methods=['POST'])
+def youtube_disconnect():
+    """Disconnect one YouTube channel, or all of them when none is named."""
+    return _disconnect_platform('youtube')
+
+
+# ============================================================================
 # Scheduled Posts Routes
 # ============================================================================
 
@@ -6260,14 +6519,23 @@ def _scheduled_entry_view(row):
     else:
         entry['ig_collaborators'] = []
         entry['ig_tags'] = []
+    entry['note'] = _youtube_note(entry) if entry.get('platform') == 'youtube' and entry.get('status') == 'posted' else None
     return entry
+
+
+def _youtube_note(entry) -> str | None:
+    """What the queue says about a video that is on YouTube but not as it was asked."""
+    try:
+        return youtube_client.outcome_note(json.loads(entry.get('standalone_youtube_state') or '{}'))
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 # What the page needs to know about each platform an entry goes to. The entry
 # itself carries the copy; this is the part that differs between platforms.
 _QUEUE_MEMBER_FIELDS = (
     'id', 'platform', 'account_id', 'status', 'scheduled_for',
-    'scheduled_for_display', 'posted_at', 'linkedin_post_urn', 'error_message',
+    'scheduled_for_display', 'posted_at', 'linkedin_post_urn', 'error_message', 'note',
 )
 
 
@@ -6313,6 +6581,7 @@ def _scheduled_queue_groups(rows):
             )
             slim.append(member)
         group['ids'] = [entry['id'] for entry in entries]
+        group['note'] = next((entry['note'] for entry in entries if entry['note']), None)
         group['members'] = slim
         group['platforms'] = platforms
         group['pinned'] = any(entry['pinned'] for entry in entries)
@@ -6399,7 +6668,7 @@ def schedule_list():
     
     # Get next available slot for each platform
     next_slots = {}
-    for plat in ['linkedin', 'threads', 'facebook', 'twitter', 'instagram']:
+    for plat in SCHEDULABLE_PLATFORMS:
         slot = get_next_available_slot(platform=plat)
         if slot:
             try:
@@ -6541,7 +6810,7 @@ def _scheduled_post_content(post):
         return post['standalone_content'], image, video, None
     if post['post_type'] == 'article' and post['article_content']:
         return f"{post['article_topic']}\n\n{post['article_content'][:2800]}", None, None, None
-    return None, None, None, 'No content found'
+    return None, None, None, 'This post was deleted, so there was nothing to send.'
 
 
 def _publish_scheduled_entry(post):
@@ -6557,7 +6826,8 @@ def _publish_scheduled_entry(post):
     if error:
         return {"success": False, "platform": platform, "platform_name": platform_name(platform),
                 "account_id": account_id, "account_label": platform_name(platform),
-                "permalink": None, "error": error, "needs_reconnect": False}
+                # Nothing to send now is nothing to send later, so it is not tried again.
+                "permalink": None, "post_id": None, "error": error, "needs_reconnect": False, "permanent": True}
 
     result = social_publisher.publish(
         platform,
@@ -6608,7 +6878,7 @@ def schedule_post_now(scheduled_id: int):
         return jsonify({"error": _error_text(e)}), 500
 
     if result['success']:
-        message = f"Posted to {result['account_label']}!"
+        message = result.get('note') or f"Posted to {result['account_label']}!"
         comment = result.get('first_comment')
         if comment and comment['status'] == 'failed':
             message += (f" The link {link_reply_noun(result['platform'])} did not post: "
@@ -6618,6 +6888,7 @@ def schedule_post_now(scheduled_id: int):
             "message": message,
             "permalink": result['permalink'],
             "first_comment": comment,
+            "note": result.get('note'),
         })
     return jsonify({"error": f"Failed: {result['error']}"}), 400
 
@@ -6642,8 +6913,9 @@ def schedule_retry(scheduled_id: int):
     if result['success']:
         return jsonify({
             "success": True,
-            "message": f"Posted to {result['account_label']}!",
+            "message": result.get('note') or f"Posted to {result['account_label']}!",
             "permalink": result['permalink'],
+            "note": result.get('note'),
         })
     # A retry that fails again stays failed, with the newest reason recorded so
     # the schedule page shows why rather than the reason from the first attempt.
@@ -6856,7 +7128,7 @@ def schedule_slot_add():
         return jsonify({"error": "Invalid day of week"}), 400
     
     # Validate platforms (empty list = all platforms)
-    valid_platforms = {'linkedin', 'threads', 'facebook', 'twitter', 'instagram'}
+    valid_platforms = set(SCHEDULABLE_PLATFORMS)
     platforms = [p for p in platforms if p in valid_platforms]
     
     slot_id = add_time_slot(
@@ -6937,7 +7209,7 @@ def schedule_slot_edit(slot_id: int):
         return jsonify({"error": "Invalid day of week"}), 400
     
     # Validate platforms (empty list = all platforms)
-    valid_platforms = {'linkedin', 'threads', 'facebook', 'twitter', 'instagram'}
+    valid_platforms = set(SCHEDULABLE_PLATFORMS)
     platforms = [p for p in platforms if p in valid_platforms]
     
     # Update the slot (pass empty list to clear platform restrictions)
@@ -6976,20 +7248,14 @@ def schedule_daily_limits():
     """Get or update daily posting limits per platform."""
     if request.method == 'GET':
         limits = get_all_daily_limits()
-        return jsonify({
-            "linkedin": limits.get('linkedin', 0),
-            "threads": limits.get('threads', 0),
-            "facebook": limits.get('facebook', 0),
-            "twitter": limits.get('twitter', 0),
-            "instagram": limits.get('instagram', 0),
-        })
+        return jsonify({name: limits.get(name, 0) for name in SCHEDULABLE_PLATFORMS})
 
     # POST - update limits
     platform = request.form.get('platform', '').strip().lower()
     limit = request.form.get('limit', type=int, default=0)
 
-    if platform not in ('linkedin', 'threads', 'facebook', 'twitter', 'instagram'):
-        return jsonify({"error": "Invalid platform. Must be one of: linkedin, threads, facebook, twitter, instagram"}), 400
+    if platform not in SCHEDULABLE_PLATFORMS:
+        return jsonify({"error": f"Invalid platform. Must be one of: {', '.join(SCHEDULABLE_PLATFORMS)}"}), 400
     
     if limit < 0:
         return jsonify({"error": "Limit must be 0 or greater (0 = unlimited)"}), 400
@@ -7102,7 +7368,7 @@ POSTS_MAX_BATCH = 100
 
 # Every platform a saved post can target, in the order a Compose card draws its
 # ticks. One list so the chips, the composer and the filter bar agree.
-COMPOSE_PLATFORMS = ('linkedin', 'threads', 'twitter', 'facebook', 'instagram')
+COMPOSE_PLATFORMS = ('linkedin', 'threads', 'twitter', 'facebook', 'instagram', 'youtube')
 
 
 def _group_standalone_posts(rows):
@@ -7324,6 +7590,7 @@ def _inject_publish_targets():
     each caller remembering to pass it.
     """
     return {'PUBLISH_TARGETS': _publish_target_options(), 'IG_MAX_COLLABORATORS': MAX_COLLABORATORS,
+            'YOUTUBE_PRIVACY': youtube_client.PRIVACY,
             'CONNECTED_PLATFORMS': _connected_platforms()}
 
 
@@ -7383,7 +7650,7 @@ def _row_account_label(row):
     return account_label(account, row['platform']) if account else None
 
 
-def _enrich_post_group(group, scheduled_info, posted_info, brief_names):
+def _enrich_post_group(group, scheduled_info, posted_info, brief_names, tiktok_info=None):
     """Turn a group of standalone_posts rows into the template's card dict."""
     rows = _ordered_group_rows(group)
     # Instagram's row carries the extra media state (format, carousel items,
@@ -7458,7 +7725,78 @@ def _enrich_post_group(group, scheduled_info, posted_info, brief_names):
                 (ig_row['ig_post_type'] if 'ig_post_type' in ig_row.keys() else None),
                 _row_video(ig_row)),
         }
+
+    channels = [row for (platform, _account), row in group['platforms'].items() if platform == 'youtube']
+    card['youtube'] = _youtube_card(channels) if channels else None
+    # The page of cards asks once for all of them (tiktok_info); a card drawn alone asks for itself.
+    waiting = tiktok_info if tiktok_info is not None else database.tiktok_for_posts(card['post_ids'])
+    card['tiktok'] = next((waiting[i] for i in card['post_ids'] if i in waiting), None)
     return card
+
+
+def _youtube_options(row) -> dict:
+    """What the owner chose for a YouTube row, or {}."""
+    try:
+        found = json.loads(row['youtube_options'] or '{}')
+    except (ValueError, TypeError, KeyError, IndexError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _youtube_row_problem(row) -> str | None:
+    """Why a saved YouTube post cannot go out as it is, or None."""
+    return social_publisher.youtube_problem(row['content'] or '', _row_video(row) or None, _youtube_options(row))
+
+
+def _youtube_card(rows) -> dict:
+    """What a card shows for YouTube: the title, who can see it, what is missing, and any channel where the video is not as asked."""
+    row = rows[0]
+    _options, state = database.get_youtube_details(row['id'])
+    notes = []
+    for each in rows:
+        note = youtube_client.outcome_note(database.get_youtube_details(each['id'])[1])
+        if note:
+            notes.append(f"{account_label(_account_lookup().get(each['account_id']), 'youtube')}: {note}" if len(rows) > 1 else note)
+    states = [database.get_youtube_details(each['id'])[1] for each in rows]
+    return {**social_publisher.youtube_words(row['content'] or '', _youtube_options(row)), 'id': row['id'],
+            'waiting': next(filter(None, map(youtube_client.waiting_note, states)), None),
+            'problem': _youtube_row_problem(row), 'state': state if state.get('id') else None,
+            'note': ' '.join(notes) or None}
+
+
+@app.route('/compose/post/<int:post_id>/youtube-check', methods=['POST'])
+def compose_youtube_check(post_id: int):
+    """Ask YouTube how the card's video stands now, on every channel it went to."""
+    post = get_standalone_post(post_id)
+    if not post:
+        return jsonify({"error": "Post not found"}), 404
+    rows = [row for row in _card_rows(post, _requested_post_ids(post_id)) if row['platform'] == 'youtube']
+    problems = [problem for problem in (social_publisher.youtube_check(row['id'], row['account_id']) for row in rows) if problem]
+    if problems:
+        return jsonify({"error": problems[0]}), 502
+    return jsonify({"success": True, "youtube": _youtube_card(rows) if rows else None})
+
+
+@app.route('/compose/post/<int:post_id>/youtube-options', methods=['GET', 'POST'])
+def compose_youtube_options(post_id: int):
+    """The title, the audience and who can see a card's video on YouTube. Saving is for every channel on the card."""
+    post = get_standalone_post(post_id)
+    if not post:
+        return jsonify({"error": "Post not found"}), 404
+    wanted = _requested_post_ids(post_id) if request.method == 'POST' else [int(i) for i in request.args.get('post_ids', '').split(',') if i.isdigit()]
+    rows = [row for row in _card_rows(post, wanted) if row['platform'] == 'youtube']
+    if not rows:
+        return jsonify({"error": "This post does not go to YouTube"}), 400
+    if request.method == 'GET':
+        return jsonify({"success": True, "youtube": _youtube_card(rows)})
+    privacy = request.form.get('privacy')
+    if privacy not in youtube_client.PRIVACY:
+        return jsonify({"error": "Choose who can see the video."}), 400
+    # Kept even when the title is too long, so nothing typed is lost; the card says what is wrong until it is right.
+    options = {"title": ' '.join((request.form.get('title') or '').split())[:500], "privacy": privacy,
+               "made_for_kids": request.form.get('made_for_kids') == '1'}
+    database.set_youtube_options([row['id'] for row in rows], options)
+    return jsonify({"success": True, "youtube": _youtube_card([get_standalone_post(row['id']) for row in rows])})
 
 
 @app.route('/compose')
@@ -7480,8 +7818,9 @@ def compose_page():
     page_ids = [row['id'] for group in first_page for row in group['platforms'].values()]
     scheduled_info = get_pending_schedules_for_standalone_posts(page_ids) if page_ids else {}
     posted_info = get_posted_info_for_standalone_posts(page_ids) if page_ids else {}
+    tiktok_info = database.tiktok_for_posts(page_ids)
     post_groups = [
-        _enrich_post_group(group, scheduled_info, posted_info, brief_names)
+        _enrich_post_group(group, scheduled_info, posted_info, brief_names, tiktok_info)
         for group in first_page
     ]
 
@@ -8075,7 +8414,7 @@ def compose_posts_replace():
     })
 
 
-SCHEDULABLE_PLATFORMS = ['linkedin', 'threads', 'facebook', 'twitter', 'instagram']
+SCHEDULABLE_PLATFORMS = ['linkedin', 'threads', 'facebook', 'twitter', 'instagram', 'youtube']
 
 
 def _queue_unscheduled_rows(platform, rows):
@@ -8115,6 +8454,9 @@ def _queue_unscheduled_rows(platform, rows):
             if media_err:
                 skipped += 1
                 continue
+        elif platform == 'youtube' and _youtube_row_problem(post):
+            skipped += 1
+            continue
 
         slot = get_next_available_slot(platform)
         if not slot:
@@ -9245,6 +9587,10 @@ def _copy_post_to_target(post, platform, account_id, siblings=()):
         brief_run_id=post['brief_run_id'] if 'brief_run_id' in post.keys() else None,
         account_id=account_id,
     )
+    if platform == 'youtube':
+        chosen = next((o for o in (_youtube_options(row) for row in [post, *siblings] if row['platform'] == 'youtube') if o), None)
+        if chosen:
+            database.set_youtube_options([new_id], chosen)
     if post['graphic'] or post['slides']:
         database.set_post_pictures(
             [new_id], _json_list_column(post, 'slides') or [{"url": post['image_url'], "alt": ""}], post['graphic'])
@@ -11856,6 +12202,7 @@ def _publish_response(result):
             "post_urn": result['permalink'],
             "message": f"Posted to {result['account_label']}!",
             "first_comment": result.get('first_comment'),
+            "note": result.get('note'),
         })
     status = 401 if result['needs_reconnect'] else 400
     return jsonify({
@@ -12010,6 +12357,7 @@ def compose_publish_card(post_id: int):
                 "error": result['error'],
                 "needs_reconnect": result['needs_reconnect'],
                 "first_comment": result.get('first_comment'),
+                "note": result.get('note'),
             }
             for row, result in zip(rows, results)
         ],
@@ -12033,6 +12381,12 @@ def compose_post_to_threads(post_id: int):
 def compose_post_to_instagram(post_id: int):
     """Post a standalone post to Instagram immediately."""
     return _compose_publish_one(post_id, 'instagram')
+
+
+@app.route('/compose/post/<int:post_id>/youtube', methods=['POST'])
+def compose_post_to_youtube(post_id: int):
+    """Put a standalone post's video on YouTube immediately."""
+    return _compose_publish_one(post_id, 'youtube')
 
 
 def _queue_row(row, already, card_rows=None, no_slots=None):
@@ -12082,6 +12436,10 @@ def _queue_row(row, already, card_rows=None, no_slots=None):
             for sibling in card_rows or []:
                 if sibling['id'] != row['id']:
                     update_standalone_post_image(sibling['id'], attached)
+    elif platform == 'youtube':
+        problem = _youtube_row_problem(row)
+        if problem:
+            return skip(problem)
 
     slot = None if platform in no_slots else get_next_available_slot(platform)
     if not slot:
@@ -12173,8 +12531,10 @@ def compose_add_to_queue(post_id: int):
     scheduled_for = request.form.get('scheduled_for', '').strip()
     
     # Validate platform
-    if platform not in ['linkedin', 'threads', 'facebook', 'twitter', 'instagram']:
+    if platform not in SCHEDULABLE_PLATFORMS:
         return jsonify({"error": f"Platform {platform} does not support scheduling yet"}), 400
+    if platform == 'youtube' and _youtube_row_problem(post):
+        return jsonify({"error": _youtube_row_problem(post)}), 400
 
     # Instagram posts require media; validate by format (and auto-attach a stock
     # image for feed) now so the user can review or fix it before the scheduled time.

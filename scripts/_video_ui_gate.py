@@ -125,6 +125,7 @@ async function run(scenario) {
     // renderPostVideo tells the Instagram people block the card's video changed
     // (a Reel takes tags); that block is covered by check_ig_people.py js.
     igRefreshPeople: () => {},
+    refreshYoutube: () => Promise.resolve(),
     showToast: (message, type) => log.toast.push([type, message]),
     confirm: () => { log.confirm++; return scenario.confirm !== false; },
     fetch: async (url, init) => {

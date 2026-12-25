@@ -113,7 +113,8 @@
         </div>
         <div id="made" hidden>
             <video id="finished" controls playsinline preload="metadata" aria-label="The finished video"></video>
-            <p class="mt-2 mb-0"><a class="btn btn-outline-secondary" id="download" href="#">Download</a> <span class="form-text">This is the finished file. Change anything to go back to editing.</span></p>
+            <p class="mt-2 mb-0"><a class="btn btn-outline-secondary" id="download" href="#">Download</a>
+                <button type="button" class="btn btn-outline-secondary" id="tiktok-btn">Send to my phone for TikTok</button> <span class="form-text">This is the finished file. Change anything to go back to editing.</span></p>
         </div>
     </div>
     <div class="studio-card studio-panel" id="panel">
@@ -598,6 +599,20 @@ if (MANY) {
         return button;
     }));
 }
+
+// TikTok takes no posts from a tool like this one, so the clip goes to the owner's phone.
+el('tiktok-btn').addEventListener('click', async event => {
+    // ux-confirm-ok: nothing is published. It waits on the owner's own phone page, and "Take off the list" there undoes it.
+    const button = event.currentTarget;
+    await quietly(keepPost());
+    if (!open().post) { Insights.fieldError(el('post'), 'Write what the post should say.', { focus: true }); return; }
+    const body = new FormData();
+    body.append('clip_id', openId);
+    Insights.busy(button, fetch('/tiktok/send', { method: 'POST', body, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(res => res.json().then(data => { if (!res.ok || !data.success) throw { status: res.status, error: data.error }; })), { label: 'Sending…' })
+        .then(() => Insights.done('It is waiting on your phone.', { label: 'Open TikTok page', href: '/tiktok' }))
+        .catch(error => Insights.toast(Insights.explain(error, 'It was not sent to your phone.'), 'error'));
+});
 
 el('main-btn').addEventListener('click', async event => {
     const button = event.currentTarget, kept = state.clips.filter(clip => clip.keep || !MANY);

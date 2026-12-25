@@ -55,11 +55,13 @@ PLATFORM_LIMITS = {
     "threads": {"max_bytes": 1 * GB, "min_seconds": None, "max_seconds": 5 * 60},
     "facebook": {"max_bytes": 1 * GB, "min_seconds": None, "max_seconds": 20 * 60},
     "instagram": {"max_bytes": 300 * MB, "min_seconds": 3, "max_seconds": 15 * 60},
+    # YouTube takes 256 GB; the download is what limits it here. Over 15 minutes needs a verified channel.
+    "youtube": {"max_bytes": MAX_DOWNLOAD_BYTES, "min_seconds": 1, "max_seconds": 15 * 60},
 }
 
 _PLATFORM_LABELS = {
     "linkedin": "LinkedIn", "twitter": "X", "threads": "Threads",
-    "facebook": "Facebook", "instagram": "Instagram",
+    "facebook": "Facebook", "instagram": "Instagram", "youtube": "YouTube",
 }
 
 

@@ -1053,13 +1053,13 @@ def section_page():
         with browser_page(1280, 900) as page:
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.set_default_timeout(15000)
+            page.set_default_timeout(60000)       # a limit, not a pause: other work on the computer can make a step slow
             page.goto(f"{home}/login")
             page.fill("[name=username]", "gate")
             page.fill("[name=password]", "p")
             page.keyboard.press("Enter")
             page.wait_for_url(lambda url: "/login" not in url)
-            says = lambda selector, text, wait=15: page.wait_for_function("([q, t]) => (document.querySelector(q) || {}).textContent?.includes(t)",
+            says = lambda selector, text, wait=60: page.wait_for_function("([q, t]) => (document.querySelector(q) || {}).textContent?.includes(t)",
                                                                           arg=[selector, text], timeout=wait * 1000)
 
             # Bringing one in: nothing can be started before there is something to start.

@@ -10,7 +10,7 @@
 
 ---
 
-Insights is an AI-powered content platform that turns RSS feeds, podcasts, YouTube videos, articles, URLs, GitHub repositories, and images into summaries, generated articles, and platform-ready social media posts. It combines state-of-the-art speech recognition with OpenAI (and optional local Ollama models) to process audio, video, text, and visual content, then helps you publish and schedule posts across LinkedIn, Threads, Facebook, and X/Twitter, all from a single web interface or CLI.
+Insights is an AI-powered content platform that turns RSS feeds, podcasts, YouTube videos, articles, URLs, GitHub repositories, and images into summaries, generated articles, and platform-ready social media posts. It combines state-of-the-art speech recognition with OpenAI (and optional local Ollama models) to process audio, video, text, and visual content, then helps you publish and schedule posts across LinkedIn, Threads, Facebook, X/Twitter, Instagram and YouTube, all from a single web interface or CLI.
 
 What started as a podcast transcription tool has grown into a complete content pipeline: ingest any source (RSS feeds, YouTube channels, individual videos, GitHub repos, web pages, images, or raw text), let AI do the heavy lifting, and push polished posts out on your schedule.
 
@@ -61,6 +61,7 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 - **Tone Selection** - Choose from professional, casual, witty, educational, or promotional tones
 - **Graphics and Carousels** - Turn a post's own words into a finished picture or a swipeable carousel in your brand's colors, edited by clicking the words. See [Graphics and Carousels](#graphics-and-carousels)
 - **Clips and Captions** - Turn a long video into short clips with captions that light up word by word, caption a video, or change its shape. See [Clips and Captions](#clips-and-captions)
+- **TikTok, from Your Phone** - Send a finished video and its text to a page on your phone, ready to share into the TikTok app. See [TikTok, from Your Phone](#tiktok-from-your-phone)
 - **Image Management** - Upload images, search stock photos (Unsplash, Pexels, Pixabay), and attach to posts
 - **Bulk Operations** - Bulk edit, delete, find-and-replace, and image assignment across posts
 
@@ -75,11 +76,12 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 
 #### Publishing & Scheduling
 - **LinkedIn Integration** - OAuth-based posting with rich link previews and image support
-- **Video Posts** - Attach one video to a Compose card and it publishes natively to every platform on the card: LinkedIn, X, Threads and Facebook as a video post, Instagram as a Reel. Works from Post now, the whole-card publish and the schedule queue. A video that can't be delivered fails the post with a reason instead of quietly sending the text or image alone. See [Posting videos](#posting-videos)
+- **Video Posts** - Attach one video to a Compose card and it publishes natively to every platform on the card: LinkedIn, X, Threads and Facebook as a video post, Instagram as a Reel, YouTube as a video or a Short. Works from Post now, the whole-card publish and the schedule queue. A video that can't be delivered fails the post with a reason instead of quietly sending the text or image alone. See [Posting videos](#posting-videos)
 - **Threads Integration** - OAuth-based posting with text, image and video support
 - **Facebook Integration** - OAuth-based posting to Facebook Pages with text, image and video support
 - **X/Twitter Integration** - OAuth 2.0 with PKCE for posting text, images and videos (pay-per-use media uploads)
 - **Instagram Integration** - OAuth-based publishing of feed posts, **carousels** (2–10 images/videos), **Reels**, and **Stories** (image or video). Requires a professional (Business/Creator) account
+- **YouTube** - Uploads the video of a card to your channel, where an upright one of up to 3 minutes becomes a Short. Queued, limited, retried and measured like the others. See [YouTube](#youtube)
 - **Instagram Collaborators and Tags** - Add up to 3 collaborators to a feed photo, carousel or Reel, and tag people in a Reel, from Write Manually or any saved card. They are saved on the post, shown on the Schedule queue, and sent by Post now, the whole-card publish and the scheduler. Collaborators receive an invite and only appear on the post once they accept; a collaborator Instagram rejects (private, unknown) fails the post by name instead of publishing it without them
 - **LinkedIn Link in First Comment** - LinkedIn holds back posts that link out, so a LinkedIn post can send its link as its first comment instead: the post goes out without the link and the link follows as a comment once the post is live. Choose it per card (the **🔗 LinkedIn link** control on the Compose card) or once per LinkedIn account (**Accounts**); Post now, the whole-card publish and the scheduler all honour it. A comment LinkedIn refuses never fails or repeats the post: the card shows why, keeps the link to paste by hand, and offers **Retry comment**. Threads and X do the same with the link as the post's **first reply**
 - **Consolidated Queue** - A post queued to several platforms for the same moment is one row on the Schedule page, with a badge per platform. Its buttons (time, content, Post Now, Cancel, retry, delete), drag-to-reorder and bulk actions act on every platform at once, and "By platform" opens the per-platform rows to act on one alone
@@ -195,6 +197,9 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `facebook_client.py` | Facebook Pages API client - OAuth flow, page token management, and post publishing |
 | `twitter_client.py` | X/Twitter API v2 client - OAuth 2.0 PKCE flow, token management, text and image posting |
 | `instagram_client.py` | Instagram Graph API client - OAuth flow, feed posts, carousels, Reels, and Stories |
+| `youtube_client.py` | YouTube Data API v3 client - Google sign-in, uploads that carry on after an interruption, and what became of the video |
+| `tiktok_handoff.py` | TikTok by hand-off: the videos waiting on your phone, the link that opens them, and the address your phone can use |
+| `qr.py` | Draws a QR code for a web address, with no dependency |
 | `github_client.py` | GitHub repo URL parsing and metadata/README fetching for source ingestion |
 | `stock_images.py` | Stock image search across Unsplash, Pexels, and Pixabay with keyword extraction |
 | `templates/` | Flask HTML templates for all pages (feeds, articles, compose, schedule, library, `brand.html`, etc.) |
@@ -378,6 +383,14 @@ The Library reuses `OLLAMA_BASE_URL`, `OLLAMA_TEXT_MODEL`, and `OLLAMA_VISION_MO
 | `INSTAGRAM_SCOPES` | Optional; defaults to `instagram_business_basic,instagram_business_content_publish` |
 
 > Uses the "Instagram API with Instagram Login" flavor (no Facebook Page required). Requires a professional (Business/Creator) Instagram account. Feed/carousel/reel/story media must be publicly hosted: configure Cloudinary or paste public URLs.
+
+### YouTube Integration
+
+| Variable | Description |
+|----------|-------------|
+| `YOUTUBE_CLIENT_ID` | Client ID of your own Google project. **Accounts > YouTube** (`/youtube/setup`) shows how to make one |
+| `YOUTUBE_CLIENT_SECRET` | Client secret from the same place |
+| `YOUTUBE_REDIRECT_URI` | OAuth callback URL (default: `http://localhost:5001/youtube/callback`) |
 
 ### Outreach (Twilio texts)
 
@@ -635,7 +648,7 @@ The **Schedule** page provides full queue management for automated publishing:
 **Queue Features:**
 - **Drag-and-drop reordering** - Rearrange posts by dragging the grip handle
 - **Filter by status** - View pending, posted, failed, or cancelled posts
-- **Filter by platform** - Show only LinkedIn, Threads, Facebook, or X/Twitter posts
+- **Filter by platform** - Show only one platform's posts
 - **Post Now** - Immediately publish any pending post (remaining posts auto-redistribute)
 - **Edit time** - Change the scheduled time for any pending post
 - **Bulk actions** - Select and delete multiple posts at once
@@ -822,6 +835,34 @@ Cloudinary, which takes up to 100 MB.
 
 Verify with `python scripts/check_studio.py <section>` (see the file for the sections).
 
+### TikTok, from Your Phone
+
+TikTok does not give its posting API to a tool that posts to your own account, so
+Insights gets everything ready and you post it in the TikTok app.
+
+1. On a Compose card with a video, or on a finished clip in **Videos**, press **Send to my
+   phone for TikTok**
+2. Open **TikTok** in Insights and point your phone's camera at the code. Do it once: add
+   the page to your home screen, and it always shows what is waiting
+3. On the phone: copy the text, share the video to TikTok, paste, post. Then press **I
+   posted it**. It can be undone
+
+The page needs no sign-in. Its link holds a long random key that opens only what is
+waiting for TikTok. **Make a new link** ends the old one. A posted video's file is
+deleted after a week.
+
+**A phone hands a video straight to another app only on an https address.** Insights
+looks for one that answers: `PHONE_URL`, then the public address you already use for
+sign-ins or webhooks, such as an ngrok or Cloudflare tunnel. Without one the page works while your phone is on the
+same Wi-Fi as this computer, and there you save the video first and pick it in TikTok.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `PHONE_URL` | found by itself | The https address your phone should use, such as `https://insights.example.com` |
+| `PHONE_FOLDER` | `~/.insights/phone` | Where the waiting videos are kept |
+
+Verify with `python scripts/check_tiktok.py <section>` (see the file for the sections).
+
 ### Results
 
 **Results** shows what worked: your best posts against what the account usually
@@ -837,6 +878,7 @@ this existed are read once. Reading never changes anything on a platform.
 | Instagram | `instagram_business_manage_insights`, the same way. A story can only be read for 24 hours |
 | Facebook | `read_insights` for views, the same way. Likes, comments and shares are read without it. Facebook gives views only for Pages with 100 likes or more |
 | X | Nothing new, but X charges for every post read, so it is off until you set a daily limit. Insights counts half a cent a post, the dearer of X's two rates, and stops at the limit |
+| YouTube | Nothing new. Views, likes and comments, 50 videos to a question. YouTube lets an app keep numbers for 30 days, so older ones are read again or deleted |
 | LinkedIn | Not available: LinkedIn gives a member's numbers only to apps it approves for its Community Management API |
 
 Reconnect asks again for the permissions that already work (links as replies,
@@ -977,6 +1019,39 @@ X/Twitter uses the v2 API with pay-per-use pricing. Text posts cost $0.01 each. 
 
 > The default scopes now include `media.write`, which X's v2 media upload endpoint requires for images and videos alike. A login connected before this was added has to be **connected again** once (Accounts → Connect on X; signing in as the same login updates its token in place); until then a video post fails with a message saying so.
 
+### YouTube
+
+#### Setup
+
+YouTube wants every app to have a Google project. Yours is free and takes about ten
+minutes, once. **Accounts > YouTube > Set it up** (`/youtube/setup`) shows each step with links:
+make the project, switch on the YouTube Data API, press **Publish app** so it says **In
+production** (left on Testing, Google signs you out every seven days), create a web client, and
+put `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` in your `.env`. Google then warns that it
+has not verified the app, which is expected, because it is your own.
+
+#### Posting
+
+- A YouTube post needs a video. Upright or square and up to 3 minutes, YouTube makes it a
+  **Short**. There is nothing to choose: it decides from the file
+- The card has the title (up to 100 characters), who can see it, and whether it is made for
+  kids. The post's text is the description, up to 5,000 bytes. Text that is too long is never
+  cut: the card says so and the post waits
+- An upload that is interrupted carries on where it stopped, also after a restart, and a video
+  is never uploaded twice
+- YouTube takes a video first and judges it after. Insights waits for the verdict. A rejected
+  video is a failed post with YouTube's reason, and one that YouTube keeps private although
+  you asked for public is shown as private on the card and in the queue, not as a success
+- YouTube allows 100 uploads a day from a project. A Shorts limit of your own goes in
+  **Daily limits** on the Schedule page
+- **Disconnect** also takes the permission back at Google, and deletes that channel's numbers
+
+Insights uses YouTube's API services, so [YouTube's Terms](https://www.youtube.com/t/terms) and
+[Google's Privacy Policy](https://policies.google.com/privacy) apply. Numbers are read again or
+deleted after 30 days.
+
+Verify with `python scripts/check_youtube.py <section>` (see the file for the sections).
+
 ### Posting videos
 
 Every Compose card has a **🎬 Add Video** control under the image, and the **Write a New Post** box has the same control (a file or a URL) that attaches the video to every account you tick. Upload an MP4/MOV (up to 100 MB, needs Cloudinary), paste a public video URL, or pick one you uploaded before. The video is stored on every row of the card, so it follows the card when you tick another platform or use **Add Platform** in bulk.
@@ -988,11 +1063,12 @@ Every Compose card has a **🎬 Add Video** control under the image, and the **W
 | Threads | `VIDEO` container, polled until `FINISHED`, then published | ≤ 5 min, ≤ 1 GB, MP4/MOV |
 | Facebook | Page `/videos` edge by `file_url`, caption as the description | ≤ 20 min, ≤ 1 GB |
 | Instagram | Published as a **Reel** (a format you chose on purpose, such as carousel or story, is kept) | 3 s – 15 min |
+| YouTube | Resumable upload in 4 MB pieces, then a wait for YouTube's verdict | ≤ 15 min until the channel is verified, ≤ 1 GB here |
 
 - **The video replaces the image.** A card with a video posts the video; its image is not sent.
 - **No silent downgrade.** If a video can't be uploaded, processed or fetched, that target fails with the platform's reason. Image posts still fall back to text; video posts never do, because the copy was written to go with the video.
 - **Warnings when you attach.** Size and, for uploads, length are checked against each platform's limits and shown under the card (red = will be refused, amber = may be). Platform limits change, so the platform has the last word.
-- **LinkedIn and X download the video first** (they need the bytes), through the same SSRF-hardened fetch as the rest of the app and streamed to a temp file capped at 1 GB. Threads, Facebook and Instagram fetch the URL themselves, so it must be publicly reachable.
+- **LinkedIn, X and YouTube download the video first** (they need the bytes), through the same SSRF-hardened fetch as the rest of the app and streamed to a temp file capped at 1 GB. Threads, Facebook and Instagram fetch the URL themselves, so it must be publicly reachable.
 - **Instagram Reel cover and collaborators.** Instagram cannot change a Reel's cover frame or add collaborators once it is published, so set them on the post first: `POST /compose/post/<id>/reel-options` with `thumb_offset_ms` (where the cover is taken, in milliseconds; Instagram uses the first frame otherwise, which is often blank on a video that fades in) and `collaborators` (up to three usernames, a list or a comma-separated string). The collaborators are the same list as the **Collaborators** field on every Instagram card (written to each Instagram account on the card), so the two always agree; the cover frame belongs to the post it is set on. They are sent whenever the post publishes, from Post now or the queue; an empty body clears both, and a key left out stays as it is. Collaborators see an invite, and the Reel shows on their profiles once they accept.
 - **Long videos take a while.** A video post can wait several minutes for the platform to process it, so "Post now" on a long clip is slow; queueing it avoids waiting in the browser.
 - Verify with `python scripts/check_video.py <section>` (see the file for the sections) and `python scripts/run_video_regressions.py`. They use fake platform clients, so they never post anywhere.

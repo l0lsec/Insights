@@ -746,12 +746,54 @@ STUDIO_GATES = [
      ("docs",)),
 ]
 
+# YouTube, answered by a stand-in on this computer that keeps Google's documented rules.
+YOUTUBE_GATES = [
+    ("check_youtube.py", "YOUTUBE_CONNECT_OK",
+     "signing in adds a second channel beside the first, refuses half a permission, renews itself, and disconnecting takes the permission back at Google",
+     ("connect",)),
+    ("check_youtube.py", "YOUTUBE_UPLOAD_OK",
+     "an upload sends the documented requests, survives any interruption, and is never made twice, not even after a crash",
+     ("upload",)),
+    ("check_youtube.py", "YOUTUBE_OUTCOME_OK",
+     "a video YouTube keeps private, rejects or is still working on is shown as that, and refusals say what to do without a secret in them",
+     ("outcome",)),
+    ("check_youtube.py", "YOUTUBE_WORDS_OK",
+     "title, text, audience and visibility arrive as typed, within YouTube's limits, and are never cut",
+     ("words",)),
+    ("check_youtube.py", "YOUTUBE_PLATFORM_OK",
+     "YouTube has what the other five have: cards, two channels, queue, slots, limits, scheduler, retries and filters",
+     ("platform",)),
+    ("check_youtube.py", "YOUTUBE_RESULTS_OK",
+     "numbers are read fifty videos at a time and none is kept past the 30 days YouTube allows",
+     ("results",)),
+    ("check_youtube.py", "YOUTUBE_DOCS_OK",
+     "every YouTube and TikTok section is registered here, the README covers both, and no real business is named",
+     ("docs",)),
+]
+
+# TikTok by hand-off. "page" drives a real browser, "qr" also asks macOS when it runs there.
+TIKTOK_GATES = [
+    ("check_tiktok.py", "TIKTOK_PHONE_OK",
+     "the phone page opens only with its link and shows only what is waiting, a new link ends the old one, and marking as posted can be undone",
+     ("phone",)),
+    ("check_tiktok.py", "TIKTOK_QR_OK",
+     "QR codes of every length are read back by an independent reader",
+     ("qr",)),
+    ("check_tiktok.py", "TIKTOK_ADDRESS_OK",
+     "the address in the code is one that leads to this Insights, a secure one when there is one",
+     ("address",)),
+    ("check_tiktok.py", "TIKTOK_PAGE_OK",
+     "a clip goes from Compose and Videos to the phone page, where it is copied, shared, saved, marked and undone, in a real browser",
+     ("page",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
              + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES
-             + RESULTS_GATES + MONTH_PLAN_GATES + GRAPHICS_GATES + STUDIO_GATES)
+             + RESULTS_GATES + MONTH_PLAN_GATES + GRAPHICS_GATES + STUDIO_GATES
+             + YOUTUBE_GATES + TIKTOK_GATES)
 
 
 def _unpack(entry):

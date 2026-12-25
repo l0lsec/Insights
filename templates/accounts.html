@@ -112,7 +112,7 @@
             </a>
             {% else %}
             {# Cannot work yet (law 14): disabled, with the reason right next to it. #}
-            <span class="small text-muted me-2" id="connect-why-{{ entry.platform }}">Add its API keys to <code>.env</code> first</span>
+            <span class="small text-muted me-2" id="connect-why-{{ entry.platform }}">{% if entry.setup_url %}<a href="{{ entry.setup_url }}">Set it up</a> first{% else %}Add its API keys to <code>.env</code> first{% endif %}</span>
             <button type="button" class="btn btn-sm btn-outline-primary" disabled
                     aria-describedby="connect-why-{{ entry.platform }}">Connect</button>
             {% endif %}
@@ -209,7 +209,8 @@
         {% if entry.configured %}
         No {{ entry.name }} account connected yet.
         {% else %}
-        {{ entry.name }} is not set up yet: add its API keys to <code>.env</code> and restart Insights, then Connect works.
+        {{ entry.name }} is not set up yet: {% if entry.setup_url %}it needs a free Google project of your own, about ten minutes once. <a href="{{ entry.setup_url }}">Show me how</a>.
+        {% else %}add its API keys to <code>.env</code> and restart Insights, then Connect works.{% endif %}
         {% endif %}
     </div>
     {% endif %}

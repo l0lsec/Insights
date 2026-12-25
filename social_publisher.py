@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import database
+import youtube_client
 from linkedin_client import (
     COMMENT_MAX_CHARS as LINKEDIN_COMMENT_MAX_CHARS,
     get_linkedin_client,
@@ -61,7 +62,9 @@ from instagram_client import (
 
 logger = logging.getLogger(__name__)
 
-PLATFORMS = ("linkedin", "threads", "twitter", "facebook", "instagram")
+PLATFORMS = ("linkedin", "threads", "twitter", "facebook", "instagram", "youtube")
+# Only videos can go there, so what writes text and pictures leaves them out.
+VIDEO_ONLY = ("youtube",)
 
 # Query parameters that carry a credential. requests puts the whole URL, query
 # and all, into an HTTPError's message, so an error stored or shown as it comes
@@ -96,6 +99,7 @@ CHAR_LIMITS = {
     "twitter": 280,
     "facebook": 5000,
     "instagram": 2200,
+    "youtube": 5000,
 }
 
 PLATFORM_NAMES = {
@@ -104,6 +108,7 @@ PLATFORM_NAMES = {
     "twitter": "X/Twitter",
     "facebook": "Facebook",
     "instagram": "Instagram",
+    "youtube": "YouTube",
 }
 
 # Set by the web app; see the module docstring.
@@ -264,7 +269,7 @@ def publish(
 
     # A saved post's carousel, read here so no caller can forget it. A video still
     # wins over any picture, and Instagram's row already holds its own format.
-    slides = [] if video_url or platform == "instagram" \
+    slides = [] if video_url or platform == "instagram" or platform in VIDEO_ONLY \
         else database.post_slides(standalone_post_id, db_path=db_path)
     if len(slides) > 1:
         extra["slides"] = slides
@@ -843,12 +848,106 @@ def _instagram(account_id, account, text, image_url, standalone_id, social_id,
     return _from_client("instagram", account_id, account, result)
 
 
+def _youtube_session(account_id, account, db_path):
+    """The YouTube client and a usable token for a channel; see ``_linkedin_session``."""
+    def failed(message, **flags):
+        return None, None, _result("youtube", account_id, account, False, error=message, **flags)
+
+    token = database.get_youtube_token(account_id, db_path=db_path)
+    if not token:
+        return failed("YouTube is not connected", needs_reconnect=True)
+    client = youtube_client.get_youtube_client()
+    if not youtube_client.is_token_expired(token["expires_at"]):
+        return client, token, None
+    if not token["refresh_token"]:
+        return failed(f"The YouTube sign-in has expired. {youtube_client.RECONNECT}", needs_reconnect=True)
+    try:
+        fresh = client.refresh_access_token(token["refresh_token"])
+        fields = {"access_token": fresh["access_token"], "expires_at": youtube_client.calculate_token_expiry(fresh.get("expires_in", 3600))}
+        if fresh.get("refresh_token"):
+            fields["refresh_token"] = fresh["refresh_token"]
+        database.update_youtube_token(account_id, db_path=db_path, **fields)
+        _keep_channel_fresh(client, fields["access_token"], token, account_id, db_path)
+    except youtube_client.YouTubeError as exc:
+        return failed(redact_secrets(exc), needs_reconnect=exc.needs_reconnect, permanent=exc.permanent and not exc.needs_reconnect)
+    return client, database.get_youtube_token(account_id, db_path=db_path), None
+
+
+def _keep_channel_fresh(client, access_token, token, account_id, db_path) -> None:
+    """Read the channel's name and picture again once they are 25 days old: YouTube lets an app keep them for 30."""
+    if (token["checked_at"] or "") > (datetime.utcnow() - timedelta(days=25)).isoformat():
+        return
+    try:
+        channel = client.get_channel(access_token)
+    except youtube_client.YouTubeError:
+        return
+    if channel and channel["id"] == token["channel_id"]:
+        now = database.get_youtube_token(account_id, db_path=db_path)
+        database.save_youtube_token(now["access_token"], now["refresh_token"], now["expires_at"], channel, account_id=account_id, db_path=db_path)
+
+
+def youtube_words(content: str, options: dict | None) -> dict:
+    """What a post says on YouTube: the owner's choices over what Insights starts from."""
+    options = options or {}
+    return {"title": options.get("title") if options.get("title") is not None else youtube_client.title_from(content),
+            "privacy": options.get("privacy") if options.get("privacy") in youtube_client.PRIVACY else "public",
+            "made_for_kids": bool(options.get("made_for_kids"))}
+
+
+def youtube_problem(content: str, video_url: str | None, options: dict | None) -> str | None:
+    """Why a post cannot go to YouTube as it is, or None. Asked before it is queued and again before it is sent."""
+    if not video_url:
+        return "YouTube needs a video. Add one to this post first."
+    return youtube_client.check_words(youtube_words(content, options)["title"], content)
+
+
+def _youtube(account_id, account, text, image_url, standalone_id, social_id, article_title, db_path, video_url=None):
+    options, state = database.get_youtube_details(standalone_id, db_path=db_path)
+    problem = youtube_problem(text, video_url, options)
+    if problem:
+        return _result("youtube", account_id, account, False, error=problem, permanent=True)
+    client, token, failure = _youtube_session(account_id, account, db_path)
+    if failure:
+        return failure
+    words = youtube_words(text, options)
+    result = client.publish_video(
+        token["access_token"], video_url, words["title"], text, privacy=words["privacy"], made_for_kids=words["made_for_kids"],
+        begun=state,        # has a session only while an upload is under way: posting a finished one again is a new video
+        remember=lambda note: database.set_youtube_state(standalone_id, note, db_path=db_path))
+    outcome = _from_client("youtube", account_id, account, result)
+    if outcome["success"]:
+        try:
+            database.set_youtube_state(standalone_id, result["youtube"], db_path=db_path)
+        except Exception:  # noqa: BLE001 - the video is up; losing the note must not post it again
+            logger.exception("Could not record what became of YouTube video %s", result["post_id"])
+        outcome["note"] = youtube_client.outcome_note(result["youtube"]) or youtube_client.waiting_note(result["youtube"])
+    return outcome
+
+
+def youtube_check(standalone_id: int, account_id: int | None, db_path: str | None = None) -> str | None:
+    """Ask YouTube how a posted video stands now and keep the answer. Returns why that did not work, or None."""
+    db_path = db_path or database.DB_PATH
+    _options, state = database.get_youtube_details(standalone_id, db_path=db_path)
+    if not state.get("id"):
+        return None
+    client, token, _account, failure = session("youtube", account_id, db_path=db_path)
+    if failure:
+        return failure["error"]
+    try:
+        found = client.look_at(token["access_token"], [state["id"]])
+    except youtube_client.YouTubeError as exc:
+        return redact_secrets(exc)
+    database.set_youtube_state(standalone_id, youtube_client.seen_again(state, found[state["id"]][1] if state["id"] in found else None), db_path=db_path)
+    return None
+
+
 _HANDLERS = {
     "linkedin": _linkedin,
     "threads": _threads,
     "twitter": _twitter,
     "facebook": _facebook,
     "instagram": _instagram,
+    "youtube": _youtube,
 }
 
 
@@ -858,6 +957,7 @@ _SESSIONS = {
     "twitter": _twitter_session,
     "facebook": _facebook_session,
     "instagram": _instagram_session,
+    "youtube": _youtube_session,
 }
 
 

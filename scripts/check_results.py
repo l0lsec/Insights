@@ -501,7 +501,7 @@ def section_slots():
     done = change(action="stop", hour="19").get_json()
     check(done["success"] and done["moved"] == 12 and "Threads no longer posts at 7 PM" in done["message"], f"{done}")
     now = {s["time_slot"]: s for s in database.list_time_slots()}
-    check(sorted(now["19:30"]["platforms"]) == ["facebook", "instagram", "linkedin", "twitter"] and now["19:30"]["enabled"]
+    check(sorted(now["19:30"]["platforms"]) == ["facebook", "instagram", "linkedin", "twitter", "youtube"] and now["19:30"]["enabled"]
           and not now["19:45"]["enabled"], f"only Threads leaves a shared time, and an empty one is switched off: {now}")
     after = queue("threads")
     check([i for i, _when in after] == order and not any(when[11:13] == "19" for _i, when in after),
