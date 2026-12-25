@@ -47,7 +47,7 @@
                     <div class="form-check form-switch d-inline-block me-1 align-middle">
                         <input class="form-check-input brief-toggle" type="checkbox" role="switch"
                                {% if b.enabled %}checked{% endif %} data-brief-id="{{ b.id }}"
-                               onchange="toggleBrief({{ b.id }}, this.checked)">
+                               onchange="toggleBrief({{ b.id }}, this.checked, this)">
                     </div>
                     <span class="text-capitalize">{{ b.cadence }}</span>
                     {% if b.run_time %}<span class="text-muted small">@ {{ b.run_time }}</span>{% endif %}
@@ -412,9 +412,15 @@ async function pollRun(briefId, runId) {
     }
 }
 
-async function toggleBrief(id, enabled) {
+async function toggleBrief(id, enabled, box) {
     const fd = new FormData(); fd.append('enabled', enabled ? 'true' : 'false');
-    await fetch(`/briefs/${id}/toggle`, {method: 'POST', body: fd});
+    try {
+        const r = await fetch(`/briefs/${id}/toggle`, {method: 'POST', body: fd});
+        if (!r.ok) throw r;
+    } catch (e) {
+        if (box) box.checked = !enabled;
+        Insights.toast(Insights.explain(e, `Could not turn the brief ${enabled ? 'on' : 'off'}, so it is as it was.`), 'error');
+    }
 }
 
 async function deleteBrief(id) {

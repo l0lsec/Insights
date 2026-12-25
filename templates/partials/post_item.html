@@ -30,6 +30,7 @@
 {% set unconnected = [] %}
 {% for entry in group.platforms %}{% if entry.platform not in CONNECTED_PLATFORMS and entry.platform not in unconnected %}{% set _ = unconnected.append(entry.platform) %}{% endif %}{% endfor %}
 {% set why_id = 'card-why-' ~ group.id %}
+{% set limit = post_limit(group.platforms | map(attribute='platform') | list) %}
 {% set none_connected = group.platforms and unconnected | length == group.platforms | map(attribute='platform') | unique | list | length %}
                     <div class="post-item" data-post-id="{{ group.id }}"
                          data-post-ids="{{ group.post_ids | join(',') }}"
@@ -175,7 +176,7 @@
                              data-platform="{{ link.platform }}" data-noun="{{ link.noun }}">
                             <label class="text-muted mb-0" for="link-mode-{{ link.platform }}-{{ group.id }}">🔗 {{ link.platform_name }} link</label>
                             <select class="form-select form-select-sm d-inline-block w-auto ms-1" id="link-mode-{{ link.platform }}-{{ group.id }}"
-                                    onchange="saveLinkComment({{ group.id }}, '{{ link.platform }}')">
+                                    onchange="Insights.saving(this, saveLinkComment({{ group.id }}, '{{ link.platform }}'))">
                                 <option value="default" {% if link.mode == 'default' %}selected{% endif %}>Account setting ({{ 'first ' ~ link.noun if link.account_default else 'in the post' }})</option>
                                 <option value="on" {% if link.mode == 'on' %}selected{% endif %}>In the first {{ link.noun }}</option>
                                 <option value="off" {% if link.mode == 'off' %}selected{% endif %}>In the post</option>
@@ -204,17 +205,17 @@
                                 <div style="flex: 3 1 240px;">
                                     <label class="small text-muted mb-1" for="yt-title-{{ group.id }}">▶️ YouTube title <span class="yt-count"></span></label>
                                     <input type="text" class="form-control form-control-sm yt-title" id="yt-title-{{ group.id }}" value="{{ yt.title }}" autocomplete="off"
-                                           oninput="countYoutubeTitle({{ group.id }})" onchange="saveYoutube({{ group.id }})">
+                                           oninput="countYoutubeTitle({{ group.id }})" onchange="Insights.saving(this, saveYoutube({{ group.id }}))">
                                 </div>
                                 <div style="flex: 1 1 150px;">
                                     <label class="small text-muted mb-1" for="yt-privacy-{{ group.id }}">Who can see it</label>
-                                    <select class="form-select form-select-sm yt-privacy" id="yt-privacy-{{ group.id }}" onchange="saveYoutube({{ group.id }})">
+                                    <select class="form-select form-select-sm yt-privacy" id="yt-privacy-{{ group.id }}" onchange="Insights.saving(this, saveYoutube({{ group.id }}))">
                                         {% for key, name in YOUTUBE_PRIVACY.items() %}<option value="{{ key }}"{% if yt.privacy == key %} selected{% endif %}>{{ name }}</option>{% endfor %}
                                     </select>
                                 </div>
                             </div>
                             <label class="form-check small mt-2 mb-0" for="yt-kids-{{ group.id }}">
-                                <input type="checkbox" class="form-check-input yt-kids" id="yt-kids-{{ group.id }}" onchange="saveYoutube({{ group.id }})"{% if yt.made_for_kids %} checked{% endif %}>
+                                <input type="checkbox" class="form-check-input yt-kids" id="yt-kids-{{ group.id }}" onchange="Insights.saving(this, saveYoutube({{ group.id }}))"{% if yt.made_for_kids %} checked{% endif %}>
                                 Made for kids. Tick it only for videos aimed at children: YouTube then switches off comments.
                             </label>
                             <div class="small text-danger mt-1 yt-problem{% if not yt.problem %} d-none{% endif %}" role="status">{{ yt.problem or '' }}</div>
@@ -226,7 +227,8 @@
                         {% endif %}
 
                         <div class="post-content-wrapper">
-                            <pre class="social-copy-text" id="saved-post-{{ group.id }}" contenteditable="true" onfocus="enablePostEdit(this)" onblur="autoSavePost({{ group.id }}, this, 'standalone')">{{ group.content }}</pre>
+                            <pre class="social-copy-text" id="saved-post-{{ group.id }}" contenteditable="true" onfocus="enablePostEdit(this)" onblur="Insights.saving(this, autoSavePost({{ group.id }}, this, 'standalone'))"
+                                 {% if limit %}data-limit="{{ limit.limit }}" data-limit-name="{{ limit.name }}"{% endif %}>{{ group.content }}</pre>
                             <!-- Image attachment section -->
                             <div class="post-image-section mt-2" id="image-section-{{ group.id }}">
                                 {# Pictures drawn from the post's own words. A post with a video sends the video. #}
@@ -271,14 +273,14 @@
                                             <input type="text" class="form-control form-control-sm" id="ig-collaborators-{{ group.id }}"
                                                    value="{% for h in group.ig.ig_collaborators %}@{{ h }}{% if not loop.last %}, {% endif %}{% endfor %}"
                                                    placeholder="@username, @username" autocomplete="off" spellcheck="false"
-                                                   onchange="saveIgPeople({{ group.id }})">
+                                                   onchange="Insights.saving(this, saveIgPeople({{ group.id }}))">
                                         </div>
                                         <div class="ig-reel-tags-col{% if group.ig.ig_effective_format != 'reel' %} d-none{% endif %}" style="flex: 1 1 240px;">
                                             <label class="small text-muted mb-1" for="ig-reel-tags-{{ group.id }}">🏷️ Tag people <span>(Reels)</span></label>
                                             <input type="text" class="form-control form-control-sm" id="ig-reel-tags-{{ group.id }}"
                                                    value="{% for h in group.ig.ig_reel_tags %}@{{ h }}{% if not loop.last %}, {% endif %}{% endfor %}"
                                                    placeholder="@username, @username" autocomplete="off" spellcheck="false"
-                                                   onchange="saveIgPeople({{ group.id }})">
+                                                   onchange="Insights.saving(this, saveIgPeople({{ group.id }}))">
                                         </div>
                                     </div>
                                     <div class="small text-muted mt-1">Collaborators receive an invite and only appear on the post once they accept. They must be public accounts. Stories can't have collaborators.</div>
@@ -294,7 +296,7 @@
                                         <span class="text-muted small">No media added yet.</span>
                                     </div>
                                     <div class="d-flex gap-2 flex-wrap align-items-center">
-                                        <input type="url" class="form-control form-control-sm" style="max-width: 300px;"
+                                        <input type="url" data-check="url" class="form-control form-control-sm" style="max-width: 300px;"
                                                id="ig-media-url-{{ group.id }}" placeholder="Paste public image or video URL">
                                         <button class="btn btn-sm btn-outline-primary" type="button" onclick="igAddMediaUrl({{ group.id }})">＋ Add URL</button>
                                         <label class="btn btn-sm btn-outline-secondary mb-0" title="Upload an image">
@@ -393,12 +395,12 @@
                                     <!-- URL Pane -->
                                     <div id="post-url-pane-{{ group.id }}" class="d-none">
                                         <div class="input-group input-group-sm">
-                                            <input type="url" class="form-control" id="image-url-input-{{ group.id }}"
+                                            <input type="url" data-check="url" class="form-control" id="image-url-input-{{ group.id }}"
                                                    placeholder="https://example.com/image.jpg" value="{{ group.image_url or '' }}">
                                             <button class="btn btn-outline-secondary" type="button" onclick="previewPostImage({{ group.id }})" title="Preview">
                                                 👁️
                                             </button>
-                                            <button class="btn btn-success" type="button" onclick="savePostImage({{ group.id }})">
+                                            <button class="btn btn-success" type="button" onclick="savePostImage({{ group.id }}, this)">
                                                 💾
                                             </button>
                                             <button class="btn btn-outline-secondary" type="button" onclick="cancelImageEdit({{ group.id }})">
@@ -486,7 +488,7 @@
                                         </button>
                                     </div>
                                     <div class="input-group input-group-sm mb-1">
-                                        <input type="url" class="form-control" id="video-url-input-{{ group.id }}"
+                                        <input type="url" data-check="url" class="form-control" id="video-url-input-{{ group.id }}"
                                                placeholder="…or paste a public video URL (https://…/clip.mp4)"
                                                onkeydown="if(event.key === 'Enter') { event.preventDefault(); savePostVideoUrl({{ group.id }}); }">
                                         <button class="btn btn-success" type="button" onclick="savePostVideoUrl({{ group.id }})" title="Use this URL">
@@ -511,9 +513,10 @@
                                 </button>
                             </div>
                             <div class="edit-form d-none" id="edit-form-{{ group.id }}">
-                                <textarea class="form-control mb-2" id="edit-textarea-{{ group.id }}" rows="4">{{ group.content }}</textarea>
+                                <textarea class="form-control mb-2" id="edit-textarea-{{ group.id }}" rows="4"
+                                          {% if limit %}data-limit="{{ limit.limit }}" data-limit-name="{{ limit.name }}"{% endif %}>{{ group.content }}</textarea>
                                 <div class="d-flex gap-2">
-                                    <button class="btn btn-sm btn-success" onclick="savePostEdit({{ group.id }})">
+                                    <button class="btn btn-sm btn-success" onclick="savePostEdit({{ group.id }}, this)">
                                         💾 Save
                                     </button>
                                     <button class="btn btn-sm btn-outline-secondary" onclick="cancelPostEdit({{ group.id }})">

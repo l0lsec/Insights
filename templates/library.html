@@ -131,7 +131,7 @@
             <div class="form-check form-check-inline mb-2">
                 <input class="form-check-input" type="checkbox" id="cat{{ loop.index }}"
                        {% if c.active %}checked{% endif %}
-                       onchange="toggleCategory('{{ c.name|e }}', this.checked)">
+                       onchange="toggleCategory('{{ c.name|e }}', this.checked, this)">
                 <label class="form-check-label" for="cat{{ loop.index }}">
                     {{ c.name }} <span class="text-muted small">({{ c.example_count }})</span>
                 </label>
@@ -156,7 +156,7 @@
             <span class="badge bg-secondary ms-2" id="scanStatus">{{ scan.status }}</span>
         </div>
         <div>
-            <button class="btn btn-sm btn-outline-danger d-none" id="stopBtn" onclick="stopJob()">Stop</button>
+            <button class="btn btn-sm btn-outline-danger d-none" id="stopBtn" onclick="stopJob(this)">Stop</button>
         </div>
     </div>
     <div class="card-body">
@@ -343,7 +343,7 @@
                 </div>
             </div>
             <div class="col-md-3">
-                <button class="btn btn-outline-primary btn-sm w-100" onclick="buildPlan()">Build plan</button>
+                <button class="btn btn-outline-primary btn-sm w-100" onclick="buildPlan(this)">Build plan</button>
             </div>
         </div>
 
@@ -425,11 +425,15 @@ let sawJobRunning = false;
 const SCAN_ID = {{ scan.id if scan else 'null' }};
 const fmtGb = b => (b / 1073741824).toFixed(2) + ' GB';
 
-function toggleCategory(name, active) {
+function toggleCategory(name, active, box) {
+    const put = v => { if (box) box.checked = v; };
     fetch('{{ url_for("library_toggle_category") }}', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({name: name, active: active ? '1' : '0'})
+    }).then(r => { if (!r.ok) throw r; }).catch(e => {
+        put(!active);
+        Insights.toast(Insights.explain(e, `Could not change ${name}, so it is as it was.`), 'error');
     });
 }
 
@@ -490,8 +494,28 @@ async function startClassify() {
     poll();
 }
 
-async function stopJob() {
-    await fetch(`/library/scan/${SCAN_ID}/stop`, {method: 'POST'});
+// One request to the library, with the button busy until it answers. Resolves to
+// the reply, or to null when it failed and the reason is on screen.
+function libraryPost(btn, url, body, label, failed) {
+    return Insights.busy(btn, async () => {
+        try {
+            const r = await fetch(url, body ? {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+            } : {method: 'POST'});
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || d.error) throw d.error ? {error: d.error, status: r.status} : r;
+            return d;
+        } catch (e) {
+            Insights.toast(Insights.explain(e, failed), 'error');
+            return null;
+        }
+    }, {label});
+}
+
+async function stopJob(btn) {
+    if (await libraryPost(btn, `/library/scan/${SCAN_ID}/stop`, null, 'Stopping...', 'Could not stop it.')) {
+        Insights.toast('Stopping after the file it is on.', 'info');
+    }
 }
 
 async function poll() {
@@ -517,18 +541,13 @@ async function poll() {
     else if (sawJobRunning) { sawJobRunning = false; setTimeout(() => location.reload(), 1200); }
 }
 
-async function buildPlan() {
-    const r = await fetch(`/library/scan/${SCAN_ID}/plan`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-            layout: document.getElementById('layout').value,
-            min_confidence: document.getElementById('minConf').value,
-            include_unsorted: document.getElementById('inclUnsorted').checked ? '1' : '',
-        })
-    });
-    const d = await r.json();
-    renderPlan(d.summary, d.items);
+async function buildPlan(btn) {
+    const d = await libraryPost(btn, `/library/scan/${SCAN_ID}/plan`, {
+        layout: document.getElementById('layout').value,
+        min_confidence: document.getElementById('minConf').value,
+        include_unsorted: document.getElementById('inclUnsorted').checked ? '1' : '',
+    }, 'Building...', 'Could not build the plan.');
+    if (d) renderPlan(d.summary, d.items);
 }
 
 function renderPlan(summary, total) {
@@ -538,7 +557,7 @@ function renderPlan(summary, total) {
         return;
     }
     let html = `<div class="mb-2"><strong>${(total || 0).toLocaleString()}</strong> files planned.
-        <button class="btn btn-sm btn-outline-success ms-2" onclick="approveAll()">Approve all</button></div>
+        <button class="btn btn-sm btn-outline-success ms-2" onclick="approveAll(this)">Approve all</button></div>
         <table class="table table-sm"><thead><tr><th>Category</th><th class="text-end">Files</th>
         <th class="text-end">Size</th><th class="text-end">Approved</th><th></th></tr></thead><tbody>`;
     for (const c of summary.by_category) {
@@ -546,28 +565,22 @@ function renderPlan(summary, total) {
             <td class="text-end text-muted">${fmtGb(c.bytes)}</td>
             <td class="text-end">${c.approved || 0}</td>
             <td class="text-end">
-              <button class="btn btn-sm btn-outline-success py-0" onclick="approveCat('${c.category.replace(/'/g, "\\'")}')">Approve</button>
+              <button class="btn btn-sm btn-outline-success py-0" onclick="approveCat('${c.category.replace(/'/g, "\\'")}', this)">Approve</button>
             </td></tr>`;
     }
     box.innerHTML = html + '</tbody></table>';
 }
 
-async function approveCat(cat) {
-    const r = await fetch(`/library/scan/${SCAN_ID}/plan/approve`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({state: 'approved', categories: [cat]})
-    });
-    const d = await r.json();
-    renderPlan(d.summary, null);
+async function approveCat(cat, btn) {
+    const d = await libraryPost(btn, `/library/scan/${SCAN_ID}/plan/approve`, {state: 'approved', categories: [cat]},
+        'Approving...', `Could not approve ${cat}.`);
+    if (d) renderPlan(d.summary, null);
 }
 
-async function approveAll() {
-    const r = await fetch(`/library/scan/${SCAN_ID}/plan/approve`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({state: 'approved'})
-    });
-    const d = await r.json();
-    renderPlan(d.summary, null);
+async function approveAll(btn) {
+    const d = await libraryPost(btn, `/library/scan/${SCAN_ID}/plan/approve`, {state: 'approved'},
+        'Approving...', 'Could not approve the plan.');
+    if (d) renderPlan(d.summary, null);
 }
 
 async function applyPlan() {
@@ -643,16 +656,19 @@ function lightbox(id, label) {
                          'display:flex;align-items:center;justify-content:center;flex-direction:column;gap:1rem';
     wrap.innerHTML = `<img src="/library/thumb/${id}" style="max-width:90vw;max-height:80vh;object-fit:contain">
         <div class="text-light small font-monospace">${esc(label)}</div>
-        <div><button class="btn btn-sm btn-light" onclick="revealFile(${id});event.stopPropagation()">Reveal in Finder</button></div>`;
+        <div><button class="btn btn-sm btn-light" onclick="revealFile(${id}, this);event.stopPropagation()">Reveal in Finder</button></div>`;
     wrap.onclick = () => wrap.remove();
     document.body.appendChild(wrap);
 }
 
-async function openFile(id) {
+async function openFile(id, link) {
     // Opening a cloud-only file downloads it, so the server refuses until the
     // caller has been told the size and agreed to it.
-    let r = await fetch(`/library/file/${id}/open`, {method: 'POST'});
-    let d = await r.json();
+    const ask = url => Insights.busy(link, async () => {
+        const res = await fetch(url, {method: 'POST'});
+        return [res, await res.json()];
+    }, {label: 'Opening...'});
+    let [r, d] = await ask(`/library/file/${id}/open`);
     if (r.status === 409 && d.needs_confirm) {
         const mb = (d.size / 1048576).toFixed(0);
         // A cost question: say what it downloads and how much.
@@ -661,16 +677,13 @@ async function openFile(id) {
             body: `It is not on this Mac. Opening it downloads ${mb} MB from OneDrive.`,
             confirmLabel: `Download ${mb} MB`
         }))) return;
-        r = await fetch(`/library/file/${id}/open?confirm=1`, {method: 'POST'});
-        d = await r.json();
+        [r, d] = await ask(`/library/file/${id}/open?confirm=1`);
     }
     if (d.error) Insights.toast(Insights.explain({error: d.error, status: r.status}, 'Could not open the file.'), 'error');
 }
 
-async function revealFile(id) {
-    const r = await fetch(`/library/file/${id}/reveal`, {method: 'POST'});
-    const d = await r.json();
-    if (d.error) Insights.toast(Insights.explain({error: d.error, status: r.status}, 'Could not show the file in Finder.'), 'error');
+async function revealFile(id, btn) {
+    await libraryPost(btn, `/library/file/${id}/reveal`, null, '', 'Could not show the file in Finder.');
 }
 
 async function browse(filters) {
@@ -698,7 +711,7 @@ async function browse(filters) {
             <td style="width:3.5rem">${thumbCell(f)}</td>
             <td><a href="#" class="font-monospace small text-decoration-none"
                    title="Open this file"
-                   onclick="openFile(${f.id});return false">${esc(f.rel_path)}</a>
+                   onclick="openFile(${f.id}, this);return false">${esc(f.rel_path)}</a>
                 ${f.dup_group > 1 ? `<span class="badge bg-warning text-dark">×${f.dup_group} duplicate</span>` : ''}
                 ${f.kind === 'video' ? `<a class="small ms-2" href="/videos?library=${f.id}">Make clips</a>` : ''}</td>
             <td>${f.year || ''}</td>
@@ -706,7 +719,7 @@ async function browse(filters) {
                 <div class="text-muted small">${esc(f.classified_by || '')}</div></td>
             <td class="text-muted small">${esc((f.caption || '').slice(0, 110))}</td>
             <td class="text-end"><button class="btn btn-sm btn-outline-secondary py-0"
-                onclick="revealFile(${f.id})" title="Show in Finder">↗</button></td>
+                onclick="revealFile(${f.id}, this)" title="Show in Finder">↗</button></td>
         </tr>`;
     }
     box.innerHTML = html + '</tbody></table>';

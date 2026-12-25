@@ -119,7 +119,8 @@
             <div class="mb-3">
                 <label class="form-label" for="confirm">Confirm password</label>
                 <input type="password" id="confirm" name="confirm" class="form-control" required
-                       minlength="8" autocomplete="new-password">
+                       minlength="8" autocomplete="new-password" aria-describedby="confirm-problem">
+                <div class="hint" id="confirm-problem" role="status"></div>
             </div>
             <button type="submit" class="btn btn-purple">Create account</button>
         </form>
@@ -128,5 +129,20 @@
             Already have an account? <a href="{{ url_for('login') }}">Sign in</a>
         </p>
     </div>
+    <script>
+    // Said when the second password is left, not after the page has come back empty.
+    (function () {
+        var first = document.getElementById('password'), second = document.getElementById('confirm');
+        var problem = document.getElementById('confirm-problem');
+        function compare() {
+            var differ = second.value && first.value !== second.value;
+            second.setCustomValidity(differ ? 'The two passwords do not match.' : '');
+            problem.textContent = differ ? 'The two passwords do not match.' : '';
+        }
+        first.addEventListener('change', compare);
+        second.addEventListener('change', compare);
+        second.addEventListener('input', function () { if (problem.textContent) compare(); });
+    })();
+    </script>
 </body>
 </html>

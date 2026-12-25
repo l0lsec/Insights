@@ -47,7 +47,7 @@ const plainToast = Insights.toast;
 Insights.toast = (m, o) => { log.retry = (o && o.action) || null; return plainToast(m, o); };
 let reply = { success: true }, offline = false;
 const fetch = async (url, init) => {
-  log.sent.push([url, init.body.entries]);
+  log.sent.push([url, (init.body || {}).entries]);
   if (offline) throw new TypeError('Failed to fetch');
   return { ok: !!reply.success, status: reply.success ? 200 : 400, json: async () => reply };
 };

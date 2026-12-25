@@ -14,6 +14,10 @@
  *   fieldError the problem next to the field, with the input kept (laws 8, 15)
  *   deferred   Undo for a delete that stays inside Insights, without a soft delete (laws 15, 18)
  *   done       the end of a flow: what happened, and the next step as a button (law 10)
+ *   saving     a field that saves itself says so, beside it (law 6)
+ *   progress   many things one after another: which one, how many are left, and Stop (laws 6, 20)
+ *   follow     one long job: the steps it is really on, and how long the last one took (law 6)
+ *   check      a wrong value is explained when the field is left, not after Save (laws 14, 15)
  *
  * scripts/check_ux.py runs this file under node (mode "behavior") and fails if
  * any of the above stops being true.
@@ -242,10 +246,11 @@
         btn.disabled = true;
         btn.setAttribute('aria-busy', 'true');
         btn.innerHTML = '';
-        var spin = make('span', 'spinner-border spinner-border-sm me-2');
+        var words = opts.label == null ? 'Working...' : opts.label;   // '' for an icon button: the spinner alone
+        var spin = make('span', 'spinner-border spinner-border-sm' + (words ? ' me-2' : ''));
         spin.setAttribute('aria-hidden', 'true');
         btn.appendChild(spin);
-        btn.appendChild(doc.createTextNode(opts.label || 'Working...'));
+        btn.appendChild(doc.createTextNode(words));
 
         var promise = Promise.resolve().then(function () {
             return typeof work === 'function' ? work() : work;
@@ -330,10 +335,9 @@
         if (!note) {
             note = make('div', 'invalid-feedback d-block');
             note.id = (input.id || 'insights-field-' + (++fieldSeq)) + '-error';
-            if (holder) {
-                if (input.nextSibling) holder.insertBefore(note, input.nextSibling);
-                else holder.appendChild(note);
-            }
+            // Under the whole group when the field has buttons joined to it, not between them.
+            var after = holder && holder.parentNode && holder.classList && holder.classList.contains('input-group') ? holder : input;
+            if (after.parentNode) after.parentNode.insertBefore(note, after.nextSibling);
             input.__insightsNote = note;
             var described = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
             if (described.indexOf(note.id) === -1) described.push(note.id);
@@ -555,6 +559,304 @@
         doc.addEventListener('click', onClick, true);
     }
 
+    /* ------------------------------------------------------------ saving */
+
+    /**
+     * Insights.saving(field, promise) -> the same promise
+     * For a field that saves on change: "Saving..." beside it at once, then
+     * "Saved" for a moment. Resolve false when it was not saved; the note goes and
+     * the caller says why. Anything that is not a promise (nothing to save) is
+     * passed through. The note takes no room, so nothing moves under the pointer.
+     */
+    function saving(field, work) {
+        if (!field || !field.parentNode || !work || typeof work.then !== 'function') return work;
+        if (field.__insightsSaving) field.__insightsSaving();
+        var line = make('span', 'insights-saving');
+        var words = make('span', 'insights-saving-text', 'Saving...');
+        line.setAttribute('role', 'status');
+        line.appendChild(words);
+        field.parentNode.insertBefore(line, field.nextSibling);
+        function clear() {
+            if (line.parentNode) line.parentNode.removeChild(line);
+            if (field.__insightsSaving === clear) field.__insightsSaving = null;
+        }
+        field.__insightsSaving = clear;
+        work.then(function (saved) {
+            if (saved === false) { clear(); return; }
+            words.textContent = 'Saved';
+            global.setTimeout(clear, 1800);
+        }, clear);
+        return work;
+    }
+
+    /* ---------------------------------------------------------- progress */
+
+    function bar(label) {
+        var track = make('div', 'progress insights-progress-track');
+        track.setAttribute('role', 'progressbar');
+        track.setAttribute('aria-label', label);
+        track.setAttribute('aria-valuemin', '0');
+        track.setAttribute('aria-valuemax', '100');
+        var fill = make('div', 'progress-bar');
+        track.appendChild(fill);
+        return {
+            element: track,
+            set: function (share) {
+                var percent = Math.round(100 * Math.max(0, Math.min(1, share)));
+                track.setAttribute('aria-valuenow', String(percent));
+                fill.setAttribute('style', 'width: ' + percent + '%');
+            }
+        };
+    }
+
+    /**
+     * var p = Insights.progress({title: 'Posting', total: 12});
+     * for (...) { if (p.stopped) break; p.step('LinkedIn'); await send(); }
+     * p.close();
+     *
+     * For a page that sends many requests one after another. Shows "Posting 3 of
+     * 12, LinkedIn", a bar of what is finished, and Stop, which ends the run
+     * before the next one starts. Leaving the page would end it too, so the
+     * browser asks first. With one item there is nothing to count and nothing
+     * is drawn. Always close it, also after a failure.
+     */
+    function progress(opts) {
+        var total = opts.total, at = 0, open = true;
+        var state = { stopped: false, step: function () {}, close: function () { open = false; } };
+        if (!(total > 1)) return state;
+
+        var item = make('div', 'insights-progress');
+        item.setAttribute('aria-live', 'off');   // read on request; every step aloud is noise
+        var words = make('div', 'insights-progress-text', opts.title + ' ' + total);
+        var track = bar(opts.title);
+        track.set(0);
+        var foot = make('div', 'insights-progress-foot');
+        foot.appendChild(make('span', 'small text-muted', 'Keep this page open.'));
+        var stop = button('Stop', 'btn btn-sm btn-outline-secondary', function () {
+            state.stopped = true;
+            stop.disabled = true;
+            stop.textContent = 'Stopping...';
+        });
+        foot.appendChild(stop);
+        item.appendChild(words);
+        item.appendChild(track.element);
+        item.appendChild(foot);
+        stack().appendChild(item);
+
+        state.step = function (detail) {
+            track.set(at / total);
+            at += 1;
+            words.textContent = opts.title + ' ' + at + ' of ' + total + (detail ? ', ' + detail : '');
+        };
+        state.close = function () {
+            open = false;
+            if (item.parentNode) item.parentNode.removeChild(item);
+        };
+        if (global.addEventListener) {
+            global.addEventListener('beforeunload', function (event) {
+                if (!open) return;
+                event.preventDefault();
+                event.returnValue = '';
+            });
+        }
+        return state;
+    }
+
+    /* ------------------------------------------------------------ follow */
+
+    var TOOK = 'insights-took:';
+
+    function spell(seconds) {
+        if (seconds < 90) return seconds + (seconds === 1 ? ' second' : ' seconds');
+        return Math.round(seconds / 60) + ' minutes';
+    }
+    function lastTime(key) {
+        try { return parseInt(global.localStorage.getItem(TOOK + key), 10) || 0; } catch (e) { return 0; }
+    }
+
+    /**
+     * var job = Insights.follow(box, {form: formData, kind: 'openai:url:40', first: 'Sending'});
+     * ... post formData ...
+     * job.end(worked);
+     *
+     * For one long request. Adds a progress_id to the form and asks the server
+     * what that request is doing; box lists the steps, finished ones ticked. The
+     * time is counted, and compared with the last run of the same kind on this
+     * browser. There is no percentage, because nobody knows it.
+     */
+    function follow(box, opts) {
+        var id = new Date().getTime().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+        var started = new Date().getTime(), before = lastTime(opts.kind), live = true;
+        opts.form.append('progress_id', id);
+
+        box.innerHTML = '';
+        var list = make('ul', 'insights-steps');
+        list.setAttribute('role', 'status');
+        var clock = make('div', 'small text-muted insights-steps-clock');
+        box.appendChild(list);
+        box.appendChild(clock);
+
+        function seconds() { return Math.round((new Date().getTime() - started) / 1000); }
+        function draw(steps) {
+            var shown = steps.map(function (text, i) { return (i < steps.length - 1 ? '+' : '-') + text; }).join('\n');
+            if (list.__shown === shown) return;
+            list.__shown = shown;
+            list.innerHTML = '';
+            steps.forEach(function (text, i) {
+                var done = i < steps.length - 1;
+                var row = make('li', done ? 'is-done' : 'is-now');
+                var mark = make('span', done ? 'insights-steps-mark' : 'spinner-border spinner-border-sm', done ? '\u2713' : null);
+                mark.setAttribute('aria-hidden', 'true');
+                row.appendChild(mark);
+                row.appendChild(make('span', null, text));
+                list.appendChild(row);
+            });
+        }
+        function tick() {
+            if (!live) return;
+            clock.textContent = spell(seconds()) + ' so far.' + (before ? ' The last one like this took ' + spell(before) + '.' : '');
+            global.setTimeout(tick, 1000);
+        }
+        function ask() {
+            if (!live) return;
+            Promise.resolve(global.fetch('/generating/' + id, { credentials: 'same-origin' }))
+                .then(function (res) { return res.ok ? res.json() : null; })
+                .then(function (state) { if (live && state && state.steps && state.steps.length) draw(state.steps); })
+                .catch(function () {})   // the request itself reports a lost connection
+                .then(function () { global.setTimeout(ask, 1000); });
+        }
+        draw([opts.first || 'Sending']);
+        tick();
+        global.setTimeout(ask, 300);
+        return {
+            end: function (worked) {
+                live = false;
+                if (!worked) return;
+                try { global.localStorage.setItem(TOOK + opts.kind, String(Math.max(1, seconds()))); } catch (e) { /* private window */ }
+            }
+        };
+    }
+
+    /* ------------------------------------------------------------- check */
+
+    var CHECKS = {
+        // "acme.com" becomes "https://acme.com". A path on this server is left alone.
+        url: function (value) {
+            if (value.charAt(0) === '/') return { value: value };
+            var full = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'https://' + value;
+            var ok = /^https?:\/\/[^\s\/?#]+\.[^\s\/?#.]{2,}(:\d+)?([\/?#]\S*)?$/i.test(full)
+                || /^https?:\/\/(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?([\/?#]\S*)?$/i.test(full);
+            return ok ? { value: full } : { error: 'That is not a web address. It should look like example.com/page.' };
+        },
+        // The picker has no seconds, so the current minute still counts as now.
+        future: function (value) {
+            return new Date(value).getTime() <= new Date().getTime() - 60000
+                ? { error: 'That time has already passed. Pick a later one.' } : {};
+        },
+        handles: function (value, input) {
+            var names = value.split(/[,\n]/).map(function (n) { return n.trim().replace(/^@/, ''); }).filter(Boolean);
+            var most = parseInt(input.getAttribute('data-most'), 10);
+            for (var i = 0; i < names.length; i++) {
+                if (!/^[a-z0-9._]{1,30}$/i.test(names[i])) {
+                    return { error: '"' + names[i] + '" is not a username. Use letters, numbers, dots and underscores, with a comma between people.' };
+                }
+            }
+            if (most && names.length > most) return { error: 'At most ' + most + ' people. This has ' + names.length + '.' };
+            return {};
+        }
+    };
+
+    function numberProblem(input) {
+        if (input.validity && input.validity.badInput) return 'Enter a number.';
+        if (!input.value) return '';
+        var n = Number(input.value), min = input.getAttribute('min'), max = input.getAttribute('max');
+        var low = min !== null && min !== '' && n < Number(min), high = max !== null && max !== '' && n > Number(max);
+        if (!low && !high) return '';
+        if (min && max) return 'Enter a number from ' + min + ' to ' + max + '.';
+        return low ? 'Enter ' + min + ' or more.' : 'Enter ' + max + ' or less.';
+    }
+
+    /**
+     * Insights.check(input, {focus}) -> true when the value will do
+     * Runs by itself when a field with data-check="url|future|handles", or a number
+     * field with a min or max, is changed and left. Call it from Save too, so a
+     * click that comes first gets the same answer. An empty field is not a mistake
+     * yet; whether it may stay empty is for Save to say.
+     */
+    function check(input, opts) {
+        if (!input || !input.getAttribute) return true;
+        var kind = CHECKS[input.getAttribute('data-check')], problem = '';
+        if (kind) {
+            var value = String(input.value || '').trim();
+            var found = value ? kind(value, input) : {};
+            problem = found.error || '';
+            if (found.value && found.value !== input.value) {
+                input.value = found.value;
+                if (typeof global.Event === 'function' && input.dispatchEvent) input.dispatchEvent(new global.Event('input', { bubbles: true }));
+            }
+        } else if (input.getAttribute('type') === 'number') {
+            problem = numberProblem(input);
+        } else {
+            return true;
+        }
+        if (problem || input.__insightsNote) fieldError(input, problem, opts);
+        return !problem;
+    }
+
+    /**
+     * Insights.limit(field)   or   Insights.limit(field, 280, 'X') to set it first
+     * Posts are cut at the limit when they go out, so what would be lost is counted
+     * while it is typed. Runs by itself on focus and input for a field, or an
+     * editable block, with data-limit="280" data-limit-name="X"; call it after
+     * filling one from a script.
+     */
+    function limit(field, characters, platform) {
+        if (arguments.length > 1) {
+            field.setAttribute('data-limit', characters || '');
+            field.setAttribute('data-limit-name', platform || '');
+        }
+        var most = parseInt(field.getAttribute('data-limit'), 10);
+        var text = field.isContentEditable || field.value == null ? field.textContent : field.value;
+        var length = Array.from(String(text).trim()).length, over = length - most;
+        var note = field.__insightsLimit;
+        if (!most) {
+            if (note && note.parentNode) note.parentNode.removeChild(note);
+            return;
+        }
+        if (!note || !note.parentNode) {
+            note = field.__insightsLimit = make('div');
+            field.parentNode.insertBefore(note, field.nextSibling);
+        }
+        var name = field.getAttribute('data-limit-name');
+        note.className = 'insights-limit small ' + (over > 0 ? 'text-danger' : 'text-muted');
+        note.textContent = over > 0
+            ? length + ' of ' + most + ' characters. The last ' + over + ' will be cut on ' + name + '.'
+            : length + ' of ' + most + ' characters (' + name + ')';
+    }
+
+    var waitingCheck = null;
+    function onFieldChange(event) {
+        var field = event.target;
+        if (!field || !field.getAttribute) return;
+        // A date is typed a part at a time, and each part is a change. Wait for the last.
+        if (field.getAttribute('data-check') === 'future') {
+            global.clearTimeout(waitingCheck);
+            waitingCheck = global.setTimeout(function () { check(field); }, 900);
+            return;
+        }
+        check(field);
+    }
+    function onFieldInput(event) {
+        var field = event.target;
+        if (field && field.getAttribute && field.getAttribute('data-limit')) limit(field);
+    }
+
+    if (doc && doc.addEventListener) {
+        doc.addEventListener('change', onFieldChange, true);
+        doc.addEventListener('input', onFieldInput, true);
+        doc.addEventListener('focusin', onFieldInput, true);
+    }
+
     /* ---------------------------------------------------------- nextHour */
 
     /**
@@ -581,6 +883,11 @@
         deferred: deferred,
         done: done,
         nextHour: nextHour,
+        saving: saving,
+        progress: progress,
+        follow: follow,
+        check: check,
+        limit: limit,
         _flushPending: flushPending
     };
 

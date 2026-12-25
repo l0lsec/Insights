@@ -125,11 +125,21 @@
         background: rgba(255, 255, 255, 0.9);
         display: flex;
         align-items: center;
-        justify-content: center;
+        justify-content: flex-end;   /* over the button that was pressed; the card is taller than the screen */
         flex-direction: column;
-        gap: 1rem;
+        padding: 1rem;
         z-index: 10;
         border-radius: 12px;
+    }
+    #generating-steps {
+        position: sticky;
+        bottom: 1rem;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow-md);
+        padding: 1rem 1.25rem;
+        max-width: 100%;
     }
     
     /* Add Post inline form */
@@ -583,7 +593,7 @@
 {% endcall %}
 
 <!-- Generator Card -->
-<div class="card mb-4" style="border-radius: 12px; overflow: hidden;">
+<div class="card mb-4" style="border-radius: 12px; overflow: clip;">
     <div class="card-header" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white;">
         <strong>✨ Create Posts</strong>
     </div>
@@ -683,7 +693,7 @@
                                    accept="video/mp4,video/quicktime,.mp4,.mov"
                                    onchange="onManualVideoFile(this)">
                         </label>
-                        <input type="url" class="form-control form-control-sm" style="max-width: 340px;"
+                        <input type="url" data-check="url" class="form-control form-control-sm" style="max-width: 340px;"
                                id="manual-video-url" placeholder="…or paste a public video URL"
                                oninput="onManualVideoUrl(this)">
                         <span class="small text-muted text-truncate" style="max-width: 220px;" id="manual-video-name"></span>
@@ -699,12 +709,12 @@
                     <div class="row g-2">
                         <div class="col-md-6">
                             <label class="form-label small mb-1" for="manual-ig-collaborators">🤝 Instagram collaborators <span class="text-muted">(optional, up to {{ IG_MAX_COLLABORATORS }})</span></label>
-                            <input type="text" class="form-control form-control-sm" id="manual-ig-collaborators"
+                            <input type="text" class="form-control form-control-sm" id="manual-ig-collaborators" data-check="handles" data-most="{{ IG_MAX_COLLABORATORS }}"
                                    placeholder="@username, @username" autocomplete="off" spellcheck="false">
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small mb-1" for="manual-ig-reel-tags">🏷️ Tag people in a Reel <span class="text-muted">(optional)</span></label>
-                            <input type="text" class="form-control form-control-sm" id="manual-ig-reel-tags"
+                            <input type="text" class="form-control form-control-sm" id="manual-ig-reel-tags" data-check="handles"
                                    placeholder="@username, @username" autocomplete="off" spellcheck="false">
                         </div>
                     </div>
@@ -738,7 +748,7 @@
             <div class="tab-pane fade" id="url-content" role="tabpanel">
                 <div class="mb-3">
                     <label class="form-label fw-bold">URL to Generate Posts From</label>
-                    <input type="url" class="form-control" id="url-input" 
+                    <input type="url" data-check="url" class="form-control" id="url-input" 
                            placeholder="https://example.com/article or https://github.com/owner/repo">
                     <div class="form-text">Paste a URL to an article, webpage, or GitHub repository and we'll extract the content to generate posts about it. Long pages are automatically summarized (not truncated) so the whole page informs the posts.</div>
                 </div>
@@ -1070,7 +1080,7 @@
                 <!-- URL Tab -->
                 <div class="tab-pane fade" id="image-url-pane" role="tabpanel">
                     <div class="input-group">
-                        <input type="url" class="form-control" id="bulk-image-url" 
+                        <input type="url" data-check="url" class="form-control" id="bulk-image-url" 
                             placeholder="https://example.com/image.jpg">
                         <button class="btn btn-outline-secondary" type="button" onclick="previewBulkImage()" title="Preview Image">
                             👁️
@@ -1176,9 +1186,7 @@
         
         <!-- Loading Overlay -->
         <div class="generating-overlay d-none" id="generating-overlay">
-            <div class="spinner-border text-primary" style="width: 3rem; height: 3rem;" role="status"></div>
-            <div class="fw-bold">Generating posts...</div>
-            <div class="text-muted small">This may take a few seconds</div>
+            <div id="generating-steps"></div>
         </div>
     </div>
 </div>
@@ -1226,7 +1234,7 @@
                            accept="video/mp4,video/quicktime,.mp4,.mov"
                            onchange="onNewPostVideoFile(this)">
                 </label>
-                <input type="url" class="form-control form-control-sm" style="max-width: 340px;"
+                <input type="url" data-check="url" class="form-control form-control-sm" style="max-width: 340px;"
                        id="new-post-video-url" placeholder="…or paste a public video URL"
                        oninput="onNewPostVideoUrl(this)">
                 <span class="small text-muted text-truncate" style="max-width: 220px;" id="new-post-video-name"></span>
@@ -1426,7 +1434,7 @@
                 <input type="hidden" id="schedule-platform">
                 <div class="mb-3">
                     <label class="form-label fw-bold">Select Date and Time</label>
-                    <input type="datetime-local" class="form-control" id="schedule-datetime">
+                    <input type="datetime-local" data-check="future" class="form-control" id="schedule-datetime">
                 </div>
                 <div class="alert alert-info small">
                     <strong>Tip:</strong> Posts will be published automatically at the scheduled time. 
@@ -1435,7 +1443,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-primary" onclick="schedulePost()">📅 Schedule</button>
+                <button type="button" class="btn btn-primary" onclick="schedulePost(this)">📅 Schedule</button>
             </div>
         </div>
     </div>
@@ -1687,7 +1695,7 @@
                 <!-- URL Pane -->
                 <div id="bulk-add-url-pane" class="d-none">
                     <div class="input-group mb-2">
-                        <input type="url" class="form-control" id="bulk-add-image-url" placeholder="https://example.com/image.jpg">
+                        <input type="url" data-check="url" class="form-control" id="bulk-add-image-url" placeholder="https://example.com/image.jpg">
                         <button class="btn btn-outline-secondary" type="button" onclick="previewBulkAddImageUrl()" title="Preview">
                             👁️
                         </button>
@@ -2105,7 +2113,7 @@ function checkThreadsStatus() {
                 content.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
                         <span><strong>@${data.username || 'Threads User'}</strong></span>
-                        <button class="btn btn-sm btn-outline-danger" onclick="disconnectThreads()">Disconnect</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="disconnectThreads(this)">Disconnect</button>
                     </div>
                 `;
             } else if (data.configured) {
@@ -2128,7 +2136,7 @@ function checkThreadsStatus() {
         });
 }
 
-async function disconnectThreads() {
+async function disconnectThreads(btn) {
     const sure = await Insights.confirm({
         title: 'Disconnect Threads?',
         body: 'Insights stops posting to every Threads account until you connect it again.',
@@ -2136,14 +2144,14 @@ async function disconnectThreads() {
         danger: true,
     });
     if (!sure) return;
-    fetch('{{ url_for("threads_disconnect") }}', { method: 'POST' })
+    return Insights.busy(btn, fetch('{{ url_for("threads_disconnect") }}', { method: 'POST' })
         .then(response => {
             if (!response.ok) throw response;
             threadsConnected = false;
             checkThreadsStatus();
             Insights.toast('Threads is disconnected.', 'success');
         })
-        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Threads.'), 'error'));
+        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Threads.'), 'error')), { label: 'Disconnecting...' });
 }
 
 function checkFacebookStatus() {
@@ -2163,7 +2171,7 @@ function checkFacebookStatus() {
                         <span><strong>${data.user_name}</strong> <small class="text-muted">(${pageName})</small></span>
                         <div class="btn-group btn-group-sm">
                             <a href="{{ url_for('facebook_configure') }}" class="btn btn-outline-secondary" title="Change Page">⚙️</a>
-                            <button class="btn btn-outline-danger" onclick="disconnectFacebook()">Disconnect</button>
+                            <button class="btn btn-outline-danger" onclick="disconnectFacebook(this)">Disconnect</button>
                         </div>
                     </div>
                 `;
@@ -2187,7 +2195,7 @@ function checkFacebookStatus() {
         });
 }
 
-async function disconnectFacebook() {
+async function disconnectFacebook(btn) {
     const sure = await Insights.confirm({
         title: 'Disconnect Facebook?',
         body: 'Insights stops posting to every Facebook account until you connect it again.',
@@ -2195,14 +2203,14 @@ async function disconnectFacebook() {
         danger: true,
     });
     if (!sure) return;
-    fetch('{{ url_for("facebook_disconnect") }}', { method: 'POST' })
+    return Insights.busy(btn, fetch('{{ url_for("facebook_disconnect") }}', { method: 'POST' })
         .then(response => {
             if (!response.ok) throw response;
             facebookConnected = false;
             checkFacebookStatus();
             Insights.toast('Facebook is disconnected.', 'success');
         })
-        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Facebook.'), 'error'));
+        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Facebook.'), 'error')), { label: 'Disconnecting...' });
 }
 
 function checkInstagramStatus() {
@@ -2219,7 +2227,7 @@ function checkInstagramStatus() {
                 content.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
                         <span><strong>@${data.username || 'Instagram User'}</strong></span>
-                        <button class="btn btn-sm btn-outline-danger" onclick="disconnectInstagram()">Disconnect</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="disconnectInstagram(this)">Disconnect</button>
                     </div>
                     ${data.warning ? '<small class="text-danger">' + data.warning + '</small>' : ''}
                 `;
@@ -2243,7 +2251,7 @@ function checkInstagramStatus() {
         });
 }
 
-async function disconnectInstagram() {
+async function disconnectInstagram(btn) {
     const sure = await Insights.confirm({
         title: 'Disconnect Instagram?',
         body: 'Insights stops posting to every Instagram account until you connect it again.',
@@ -2251,14 +2259,14 @@ async function disconnectInstagram() {
         danger: true,
     });
     if (!sure) return;
-    fetch('{{ url_for("instagram_disconnect") }}', { method: 'POST' })
+    return Insights.busy(btn, fetch('{{ url_for("instagram_disconnect") }}', { method: 'POST' })
         .then(response => {
             if (!response.ok) throw response;
             instagramConnected = false;
             checkInstagramStatus();
             Insights.toast('Instagram is disconnected.', 'success');
         })
-        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Instagram.'), 'error'));
+        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect Instagram.'), 'error')), { label: 'Disconnecting...' });
 }
 
 function checkYouTubeStatus() {
@@ -2275,7 +2283,7 @@ function checkYouTubeStatus() {
                 content.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
                         <span><strong>${escapeHtml(data.title || 'YouTube channel')}</strong></span>
-                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="disconnectYouTube()">Disconnect</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="disconnectYouTube(this)">Disconnect</button>
                     </div>
                 `;
             } else if (data.configured) {
@@ -2298,7 +2306,7 @@ function checkYouTubeStatus() {
         });
 }
 
-async function disconnectYouTube() {
+async function disconnectYouTube(btn) {
     const sure = await Insights.confirm({
         title: 'Disconnect YouTube?',
         body: 'Insights stops posting to every YouTube channel until you connect it again.',
@@ -2306,14 +2314,14 @@ async function disconnectYouTube() {
         danger: true,
     });
     if (!sure) return;
-    fetch('{{ url_for("youtube_disconnect") }}', { method: 'POST' })
+    return Insights.busy(btn, fetch('{{ url_for("youtube_disconnect") }}', { method: 'POST' })
         .then(response => {
             if (!response.ok) throw response;
             youtubeConnected = false;
             checkYouTubeStatus();
             Insights.toast('YouTube is disconnected.', 'success');
         })
-        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect YouTube.'), 'error'));
+        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect YouTube.'), 'error')), { label: 'Disconnecting...' });
 }
 
 function checkTwitterStatus() {
@@ -2330,7 +2338,7 @@ function checkTwitterStatus() {
                 content.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
                         <small>@${data.username || data.display_name || 'X User'}</small>
-                        <button class="btn btn-sm btn-outline-danger" onclick="disconnectTwitter()">Disconnect</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="disconnectTwitter(this)">Disconnect</button>
                     </div>
                 `;
             } else if (data.configured) {
@@ -2353,7 +2361,7 @@ function checkTwitterStatus() {
         });
 }
 
-async function disconnectTwitter() {
+async function disconnectTwitter(btn) {
     const sure = await Insights.confirm({
         title: 'Disconnect X/Twitter?',
         body: 'Insights stops posting to every X/Twitter account until you connect it again.',
@@ -2361,14 +2369,14 @@ async function disconnectTwitter() {
         danger: true,
     });
     if (!sure) return;
-    fetch('{{ url_for("twitter_disconnect") }}', { method: 'POST' })
+    return Insights.busy(btn, fetch('{{ url_for("twitter_disconnect") }}', { method: 'POST' })
         .then(response => {
             if (!response.ok) throw response;
             twitterConnected = false;
             checkTwitterStatus();
             Insights.toast('X/Twitter is disconnected.', 'success');
         })
-        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect X/Twitter.'), 'error'));
+        .catch(error => Insights.toast(Insights.explain(error, 'Could not disconnect X/Twitter.'), 'error')), { label: 'Disconnecting...' });
 }
 
 function adjustPostCount(delta) {
@@ -2635,6 +2643,8 @@ async function saveManualPost() {
         Insights.fieldError(input, 'Write your post first.', { focus: true });
         return;
     }
+    const checked = ['manual-video-url', 'manual-ig-collaborators', 'manual-ig-reel-tags'].map(id => document.getElementById(id));
+    if (!checked.every(field => Insights.check(field, { focus: true }))) return;
     const targets = manualPostTargets();
     if (targets.length === 0) {
         Insights.toast('Tick at least one platform below to save this post.', 'warning');
@@ -2645,7 +2655,7 @@ async function saveManualPost() {
     if (tooLong.length && !(await Insights.confirm({
         title: `Save a post that is too long for ${tooLong.map(p => PLATFORM_LABELS[p] || p).join(', ')}?`,
         body: `It is ${content.length} characters, over the limit there. ` +
-              'It will not publish to those platforms until you shorten it.',
+              'Those platforms get the start of it, cut at their limit.',
         confirmLabel: 'Save anyway',
     }))) {
         return;
@@ -3095,7 +3105,7 @@ function onSourceSelected() {
 
 function generatePosts() {
     const sourceType = getActiveSourceType();
-    const content = getContent();
+    let content = getContent();
     
     if (sourceType === 'image') {
         if (_imageFiles.length === 0 && _recalledImageUrls.length === 0) {
@@ -3116,6 +3126,9 @@ function generatePosts() {
         return;
     }
     
+    if (sourceType === 'url' && !Insights.check(document.getElementById('url-input'), { focus: true })) return;
+    content = getContent();   // the check may have added the https://
+
     const checkboxes = document.querySelectorAll('#platform-checkboxes input:checked');
     const platforms = Array.from(checkboxes).map(cb => cb.value);
     if (platforms.length === 0) {
@@ -3161,6 +3174,12 @@ function generatePosts() {
     if (modelSel && modelSel.value) formData.append('model', modelSel.value);
     formData.append('use_local', aiProvider === 'local' ? 'true' : 'false');
 
+    const job = Insights.follow(document.getElementById('generating-steps'), {
+        form: formData,
+        kind: [aiProvider, sourceType, platforms.length * postsPerPlatform].join(':'),
+        first: 'Sending it to Insights',
+    });
+
     // Use different endpoint for saved sources
     let endpoint;
     if (sourceType === 'saved_source') {
@@ -3194,6 +3213,7 @@ function generatePosts() {
     })
     .then(response => response.json())
     .then(data => {
+        job.end(!!data.success);
         document.getElementById('generating-overlay').classList.add('d-none');
         document.getElementById('generate-btn').disabled = false;
         
@@ -3213,6 +3233,7 @@ function generatePosts() {
         }
     })
     .catch(error => {
+        job.end(false);
         document.getElementById('generating-overlay').classList.add('d-none');
         document.getElementById('generate-btn').disabled = false;
         Insights.toast(Insights.explain(error, 'Could not generate posts.'), 'error');
@@ -3270,7 +3291,7 @@ function autoSavePost(postId, element, postType) {
         ? `/compose/post/${postId}/edit`
         : `/social/${postId}/edit`;
     
-    fetch(endpoint, {
+    return fetch(endpoint, {
         method: 'POST',
         body: formData
     })
@@ -3278,10 +3299,9 @@ function autoSavePost(postId, element, postType) {
     .then(data => {
         if (data.success) {
             element.dataset.originalContent = newContent;
-            showToast('Post updated!', 'success');
             if (postType === 'standalone') refreshYoutube(postId);
         } else {
-            keepUnsavedEdit({ error: data.error });
+            return keepUnsavedEdit({ error: data.error });
         }
     })
     .catch(keepUnsavedEdit);
@@ -3293,8 +3313,9 @@ function autoSavePost(postId, element, postType) {
         element.dataset.editing = 'true';
         Insights.toast(Insights.explain(error, 'Could not save your edit. Your text is still in the post.'), {
             type: 'error',
-            action: { label: 'Retry', run: () => autoSavePost(postId, element, postType) }
+            action: { label: 'Retry', run: () => Insights.saving(element, autoSavePost(postId, element, postType)) }
         });
+        return false;
     }
 }
 
@@ -3539,11 +3560,25 @@ function previewPostImage(postId) {
     }
 }
 
-function savePostImage(postId) {
+// A post's picture as saved, with the editor closed. An empty address is no picture.
+function showPostImage(postId, imageUrl) {
+    const preview = document.getElementById(`image-preview-${postId}`);
+    const addBtn = document.getElementById(`add-image-btn-${postId}`);
+    if (imageUrl) {
+        preview.querySelector('img').src = imageUrl;
+        preview.querySelector('span').textContent = imageUrl;
+    }
+    preview.classList.toggle('d-none', !imageUrl);
+    if (addBtn) addBtn.classList.toggle('d-none', !!imageUrl);
+    document.getElementById(`image-edit-form-${postId}`).classList.add('d-none');
+}
+
+function savePostImage(postId, btn) {
     const input = document.getElementById(`image-url-input-${postId}`);
+    if (!Insights.check(input, { focus: true })) return;
     const imageUrl = input.value.trim();
     
-    fetch(`/compose/post/${postId}/image`, {
+    return Insights.busy(btn, fetch(`/compose/post/${postId}/image`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         // Card-wide: the image is part of what groups a card's rows.
@@ -3552,21 +3587,7 @@ function savePostImage(postId) {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            const preview = document.getElementById(`image-preview-${postId}`);
-            const editForm = document.getElementById(`image-edit-form-${postId}`);
-            const addBtn = document.getElementById(`add-image-btn-${postId}`);
-            
-            if (imageUrl) {
-                preview.querySelector('img').src = imageUrl;
-                preview.querySelector('span').textContent = imageUrl;
-                preview.classList.remove('d-none');
-                if (addBtn) addBtn.classList.add('d-none');
-            } else {
-                preview.classList.add('d-none');
-                if (addBtn) addBtn.classList.remove('d-none');
-            }
-            
-            editForm.classList.add('d-none');
+            showPostImage(postId, imageUrl);
             showToast(imageUrl ? 'Image saved!' : 'Image removed!', 'success');
             // Refresh the Instagram aspect-ratio hint if this is an IG card
             if (document.getElementById(`ig-type-${postId}`) && igCurrentType(postId) === 'feed') {
@@ -3578,7 +3599,7 @@ function savePostImage(postId) {
     })
     .catch(error => {
         showToast('Error: ' + error.message, 'error');
-    });
+    }), { label: 'Saving...' });
 }
 
 // The image goes at once and comes back on Undo; the request is sent when the
@@ -3800,7 +3821,14 @@ function renderStockImageGrid(postId, images) {
 }
 
 function selectStockImage(postId, imageUrl) {
-    // Save the stock image to the post
+    // Shown at once, and put back if it does not save.
+    const before = document.getElementById(`image-url-input-${postId}`).value;
+    showPostImage(postId, imageUrl);
+    const putBack = () => {
+        document.getElementById(`image-url-input-${postId}`).value = before;
+        document.getElementById(`post-final-image-url-${postId}`).value = before;
+        showPostImage(postId, before);
+    };
     document.getElementById(`image-url-input-${postId}`).value = imageUrl;
     document.getElementById(`post-final-image-url-${postId}`).value = imageUrl;
     
@@ -3812,23 +3840,15 @@ function selectStockImage(postId, imageUrl) {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            const preview = document.getElementById(`image-preview-${postId}`);
-            const editForm = document.getElementById(`image-edit-form-${postId}`);
-            const addBtn = document.getElementById(`add-image-btn-${postId}`);
-            
-            preview.querySelector('img').src = imageUrl;
-            preview.querySelector('span').textContent = imageUrl;
-            preview.classList.remove('d-none');
-            editForm.classList.add('d-none');
-            if (addBtn) addBtn.classList.add('d-none');
-            
             showToast('Stock image added!', 'success');
         } else {
-            showToast('Error saving image: ' + (data.error || 'Unknown error'), 'error');
+            putBack();
+            Insights.toast(Insights.explain({ error: data.error }, 'Could not save the image.'), 'error');
         }
     })
     .catch(err => {
-        showToast('Error saving image', 'error');
+        putBack();
+        Insights.toast(Insights.explain(err, 'Could not save the image.'), 'error');
     });
 }
 
@@ -3902,21 +3922,7 @@ function savePostImageWithUrl(postId, imageUrl) {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            const preview = document.getElementById(`image-preview-${postId}`);
-            const editForm = document.getElementById(`image-edit-form-${postId}`);
-            const addBtn = document.getElementById(`add-image-btn-${postId}`);
-            
-            if (imageUrl) {
-                preview.querySelector('img').src = imageUrl;
-                preview.querySelector('span').textContent = imageUrl;
-                preview.classList.remove('d-none');
-                if (addBtn) addBtn.classList.add('d-none');
-            } else {
-                preview.classList.add('d-none');
-                if (addBtn) addBtn.classList.remove('d-none');
-            }
-            
-            editForm.classList.add('d-none');
+            showPostImage(postId, imageUrl);
         } else {
             showToast('Error: ' + (data.error || 'Failed to save image'), 'error');
         }
@@ -4014,7 +4020,9 @@ function sendPostVideo(postId, body, doneMessage) {
 }
 
 function savePostVideoUrl(postId) {
-    const url = postVideoEls(postId).urlInput.value.trim();
+    const input = postVideoEls(postId).urlInput;
+    if (!Insights.check(input, { focus: true })) return;
+    const url = input.value.trim();
     if (!url) {
         showToast('Paste a video URL first', 'warning');
         return;
@@ -4102,7 +4110,7 @@ function pickPostVideoFromLibrary(postId, select) {
     select.value = '';
 }
 
-function savePostEdit(postId) {
+function savePostEdit(postId, btn) {
     const textarea = document.getElementById(`edit-textarea-${postId}`);
     const content = textarea.value.trim();
     
@@ -4115,7 +4123,7 @@ function savePostEdit(postId) {
     formData.append('content', content);
     formData.append('post_ids', cardIdsParam(postId));
 
-    fetch(`/compose/post/${postId}/edit`, {
+    return Insights.busy(btn, fetch(`/compose/post/${postId}/edit`, {
         method: 'POST',
         body: formData
     })
@@ -4136,7 +4144,7 @@ function savePostEdit(postId) {
     })
     .catch(error => {
         Insights.toast(Insights.explain(error, 'Could not save your edit.'), 'error');
-    });
+    }), { label: 'Saving...' });
 }
 
 // Flip a card's used state on every row; resolves to the new state.
@@ -4150,13 +4158,22 @@ async function requestToggleUsed(postId, postIds) {
 }
 
 function toggleUsed(postId, btn) {
+    if (btn.sending) return;
+    btn.sending = true;
+    // Drawn at once, and put back if the server says no.
     const postItem = btn.closest('.post-item');
+    const was = !!postItem.querySelector('.used-badge');
+    setCardUsedUI(postItem, !was);
     requestToggleUsed(postId, cardPostIds(postItem, false))
         .then(used => {
-            setCardUsedUI(postItem, used);
+            if (used === was) setCardUsedUI(postItem, used);
             recheckCardFilters(postItem);
         })
-        .catch(e => showToast('Could not update: ' + e.message, 'error'));
+        .catch(e => {
+            setCardUsedUI(postItem, was);
+            Insights.toast(Insights.explain(e, 'Could not change whether this post is marked used.'), 'error');
+        })
+        .finally(() => { btn.sending = false; });
 }
 
 // What the Undo toast says when a post goes off every platform it goes to.
@@ -4853,6 +4870,7 @@ function igRemoveMedia(postId, idx) {
 
 function igAddMediaUrl(postId) {
     const input = document.getElementById('ig-media-url-' + postId);
+    if (!Insights.check(input, { focus: true })) return;
     const url = (input.value || '').trim();
     if (!url) return;
     igAddItem(postId, url, igGuessKind(url));
@@ -6310,7 +6328,7 @@ function openScheduleModal(postId, postType, platform) {
     new bootstrap.Modal(document.getElementById('scheduleModal')).show();
 }
 
-function schedulePost() {
+function schedulePost(btn) {
     const postId = document.getElementById('schedule-post-id').value;
     const postType = document.getElementById('schedule-post-type').value;
     const platform = document.getElementById('schedule-platform').value;
@@ -6326,7 +6344,7 @@ function schedulePost() {
     formData.append('post_type', postType);
     formData.append('scheduled_for', datetime);
     
-    fetch(`/compose/post/${postId}/queue`, {
+    return Insights.busy(btn, fetch(`/compose/post/${postId}/queue`, {
         method: 'POST',
         body: formData
     })
@@ -6350,7 +6368,7 @@ function schedulePost() {
     })
     .catch(error => {
         Insights.toast(Insights.explain(error, 'Could not schedule the post.'), 'error');
-    });
+    }), { label: 'Scheduling...' });
 }
 
 // Select mode functions
@@ -6910,6 +6928,19 @@ async function markUsedSelectedPosts() {
     });
 }
 
+// How a run over many posts ended: what went through, what did not and why, and
+// what was never tried because it was stopped. Each reason is said once.
+function bulkOutcome(done, successCount, total, stopped, errors) {
+    const lines = [`${done} ${successCount} of ${total}.`];
+    const left = total - successCount - errors.length;
+    if (stopped && left > 0) lines[0] += ` Stopped, so ${left} ${left === 1 ? 'was' : 'were'} not tried.`;
+    [...new Set(errors)].forEach(reason => {
+        const n = errors.filter(e => e === reason).length;
+        lines.push(n > 1 ? `${reason} (${n} posts)` : reason);
+    });
+    return lines.join('\n');
+}
+
 async function postNowSelectedPosts() {
     const scoped = !!selectAllScope;
 
@@ -6979,6 +7010,7 @@ async function postNowSelectedPosts() {
     const originalText = btn.innerHTML;
     btn.innerHTML = '⏳ Posting...';
     btn.disabled = true;
+    const run = Insights.progress({ title: 'Posting', total: count });
 
     let successCount = 0;
     let errorCount = 0;
@@ -6986,6 +7018,9 @@ async function postNowSelectedPosts() {
     const touched = new Set();
 
     for (const post of postsToPublish) {
+        if (run.stopped) break;
+        const label = PLATFORM_LABELS[post.platform] || post.platform;
+        run.step(label);
         try {
             const response = await fetch(`/compose/post/${post.postId}/${post.platform}`, {
                 method: 'POST',
@@ -6998,34 +7033,33 @@ async function postNowSelectedPosts() {
                 if (post.postItem) touched.add(post.postItem);
             } else {
                 errorCount++;
-                errors.push(`${post.platform} post ${post.postId}: ${data.error || 'Unknown error'}`);
+                errors.push(`${label}: ${Insights.explain({ error: data.error, status: response.status })}`);
             }
         } catch (e) {
             errorCount++;
-            errors.push(`${post.platform} post ${post.postId}: ${e.message}`);
+            errors.push(`${label}: ${Insights.explain(e)}`);
         }
     }
 
+    run.close();
     btn.innerHTML = originalText;
     btn.disabled = false;
 
-    const wasScoped = scoped;
     touched.forEach(item => refreshCardUsedState(item));
     toggleSelectMode();
 
-    if (errorCount === 0) {
+    // Most scoped posts aren't in the DOM, so a reload shows their new state. It
+    // waits for a click when there is something to read first.
+    if (errorCount === 0 && !run.stopped) {
         showToast(`Posted ${successCount} post${successCount !== 1 ? 's' : ''} successfully`, 'success');
-    } else {
-        showToast(`Posted ${successCount}, failed ${errorCount}`, errorCount > successCount ? 'error' : 'warning');
-        if (errors.length > 0) {
-            console.error('Post Now errors:', errors);
-        }
+        if (scoped) setTimeout(() => location.reload(), 800);
+        return;
     }
-
-    // Most scoped posts aren't in the DOM, so reload to reflect their new state.
-    if (wasScoped) {
-        setTimeout(() => location.reload(), 800);
-    }
+    Insights.toast(bulkOutcome('Posted', successCount, count, run.stopped, errors), {
+        type: errorCount ? 'error' : 'warning',
+        duration: 0,
+        action: scoped ? { label: 'Reload the page', run: () => location.reload() } : null,
+    });
 }
 
 async function queueSelectedPosts() {
@@ -7129,8 +7163,11 @@ async function queueSelectedPosts() {
     let errorCount = 0;
     const errors = [];
 
+    const run = Insights.progress({ title: 'Adding to the queue', total: postsToQueue.length });
     for (const post of postsToQueue) {
+        if (run.stopped) break;
         const label = PLATFORM_LABELS[post.platform] || post.platform;
+        run.step(label);
         try {
             const formData = new FormData();
             formData.append('platform', post.platform);
@@ -7154,6 +7191,8 @@ async function queueSelectedPosts() {
         }
     }
 
+    run.close();
+
     // A queued card may no longer belong in the list ("Not Queued"), so the
     // server redraws each one and says whether it still matches the filters.
     await Promise.all(cards.map(card => recheckCardFilters(card.postItem)));
@@ -7161,7 +7200,9 @@ async function queueSelectedPosts() {
     queueBtn.innerHTML = originalText;
     queueBtn.disabled = false;
 
-    if (errorCount === 0) {
+    if (run.stopped) {
+        showToast(`Added ${successCount} of ${postsToQueue.length} to the queue, then stopped`, 'warning');
+    } else if (errorCount === 0) {
         showToast(`Added ${successCount} post${successCount !== 1 ? 's' : ''} to queue`, 'success');
     } else {
         showToast(`Added ${successCount}, failed ${errorCount}`, errorCount > successCount ? 'error' : 'warning');
@@ -8007,7 +8048,10 @@ async function findStockImagesForSelected() {
     let skipCount = 0;
     let errorCount = 0;
     
+    const run = Insights.progress({ title: 'Finding an image for post', total: n });
     for (const postId of postIds) {
+        if (run.stopped) break;
+        run.step();
         try {
             // Check if post already has an image
             const preview = document.getElementById(`image-preview-${postId}`);
@@ -8069,12 +8113,14 @@ async function findStockImagesForSelected() {
         await new Promise(resolve => setTimeout(resolve, 200));
     }
     
+    run.close();
     btn.innerHTML = originalText;
     btn.disabled = false;
     
     let message = `Added images to ${successCount} post${successCount !== 1 ? 's' : ''}`;
     if (skipCount > 0) message += `, skipped ${skipCount} (already have images)`;
     if (errorCount > 0) message += `, ${errorCount} failed`;
+    if (run.stopped) message += ', then stopped';
     
     showToast(message, errorCount > 0 ? 'warning' : 'success');
     toggleSelectMode();
@@ -8156,101 +8202,35 @@ async function queueAllUnscheduled(platform) {
 }
 
 async function queueAllBothPlatforms() {
-    const linkedinCount = parseInt(document.getElementById('unscheduled-linkedin-count').textContent) || 0;
-    const threadsCount = parseInt(document.getElementById('unscheduled-threads-count').textContent) || 0;
-    const facebookCount = parseInt(document.getElementById('unscheduled-facebook-count').textContent) || 0;
-    const twitterCount = parseInt(document.getElementById('unscheduled-twitter-count')?.textContent) || 0;
-    const instagramCount = parseInt(document.getElementById('unscheduled-instagram-count')?.textContent) || 0;
-    const youtubeCount = parseInt(document.getElementById('unscheduled-youtube-count')?.textContent) || 0;
-
-    if (linkedinCount === 0 && threadsCount === 0 && facebookCount === 0 && twitterCount === 0 && instagramCount === 0 && youtubeCount === 0) {
+    const connected = { linkedin: linkedinConnected, threads: threadsConnected, facebook: facebookConnected,
+                        twitter: twitterConnected, instagram: instagramConnected, youtube: youtubeConnected };
+    const waiting = Object.keys(connected).filter(p =>
+        parseInt(document.getElementById(`unscheduled-${p}-count`)?.textContent, 10) > 0);
+    if (!waiting.length) {
         showToast('No unscheduled posts to queue', 'warning');
         return;
     }
+    const missing = waiting.filter(p => !connected[p]);
+    if (missing.length) {
+        Insights.toast(`Please connect these first to queue their posts: ${platformList(missing)}`, 'warning');
+        return;
+    }
 
-    if (linkedinCount > 0 && !linkedinConnected) {
-        Insights.toast('Please connect LinkedIn first to queue LinkedIn posts', 'warning');
-        return;
-    }
-    if (threadsCount > 0 && !threadsConnected) {
-        Insights.toast('Please connect Threads first to queue Threads posts', 'warning');
-        return;
-    }
-    if (facebookCount > 0 && !facebookConnected) {
-        Insights.toast('Please connect Facebook first to queue Facebook posts', 'warning');
-        return;
-    }
-    if (twitterCount > 0 && !twitterConnected) {
-        Insights.toast('Please connect X/Twitter first to queue Twitter posts', 'warning');
-        return;
-    }
-    if (instagramCount > 0 && !instagramConnected) {
-        Insights.toast('Please connect Instagram first to queue Instagram posts', 'warning');
-        return;
-    }
-    if (youtubeCount > 0 && !youtubeConnected) {
-        Insights.toast('Please connect YouTube first to queue YouTube videos', 'warning');
-        return;
-    }
-    
     bootstrap.Modal.getInstance(document.getElementById('queueAllModal')).hide();
-    
-    let totalSuccess = 0;
-    let totalFail = 0;
-    
-    // Queue LinkedIn posts
-    if (linkedinCount > 0 && linkedinConnected) {
-        showToast(`Adding ${linkedinCount} LinkedIn posts to queue...`, 'info');
-        const linkedinResult = await queuePlatformPosts('linkedin');
-        totalSuccess += linkedinResult.success;
-        totalFail += linkedinResult.fail;
-    }
-    
-    // Queue Threads posts
-    if (threadsCount > 0 && threadsConnected) {
-        showToast(`Adding ${threadsCount} Threads posts to queue...`, 'info');
-        const threadsResult = await queuePlatformPosts('threads');
-        totalSuccess += threadsResult.success;
-        totalFail += threadsResult.fail;
-    }
 
-    // Queue Facebook posts
-    if (facebookCount > 0 && facebookConnected) {
-        showToast(`Adding ${facebookCount} Facebook posts to queue...`, 'info');
-        const facebookResult = await queuePlatformPosts('facebook');
-        totalSuccess += facebookResult.success;
-        totalFail += facebookResult.fail;
+    let added = 0, skipped = 0;
+    const run = Insights.progress({ title: 'Adding to the queue: platform', total: waiting.length });
+    for (const platform of waiting) {
+        if (run.stopped) break;
+        run.step(PLATFORM_LABELS[platform] || platform);
+        const result = await queuePlatformPosts(platform);
+        added += result.success;
+        skipped += result.fail;
     }
+    run.close();
 
-    // Queue Twitter posts
-    if (twitterCount > 0 && twitterConnected) {
-        showToast(`Adding ${twitterCount} Twitter posts to queue...`, 'info');
-        const twitterResult = await queuePlatformPosts('twitter');
-        totalSuccess += twitterResult.success;
-        totalFail += twitterResult.fail;
-    }
-
-    // Queue Instagram posts
-    if (instagramCount > 0 && instagramConnected) {
-        showToast(`Adding ${instagramCount} Instagram posts to queue...`, 'info');
-        const instagramResult = await queuePlatformPosts('instagram');
-        totalSuccess += instagramResult.success;
-        totalFail += instagramResult.fail;
-    }
-
-    // Queue YouTube posts
-    if (youtubeCount > 0 && youtubeConnected) {
-        showToast(`Adding ${youtubeCount} YouTube videos to queue...`, 'info');
-        const youtubeResult = await queuePlatformPosts('youtube');
-        totalSuccess += youtubeResult.success;
-        totalFail += youtubeResult.fail;
-    }
-
-    if (totalFail === 0) {
-        showToast(`Added ${totalSuccess} posts to queue!`, 'success');
-    } else {
-        showToast(`Added ${totalSuccess}, skipped ${totalFail}`, 'warning');
-    }
+    showToast(`Added ${added} posts to the queue` + (skipped ? `, skipped ${skipped}` : '') + (run.stopped ? ', then stopped' : ''),
+        skipped || run.stopped ? 'warning' : 'success');
     setTimeout(() => location.reload(), 1200);
 }
 

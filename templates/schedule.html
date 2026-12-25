@@ -848,7 +848,7 @@ th[onclick]:hover {
                 <input type="hidden" id="edit-post-ids">
                 <div class="mb-3">
                     <label class="form-label">New Scheduled Time</label>
-                    <input type="datetime-local" class="form-control" id="edit-datetime" required>
+                    <input type="datetime-local" data-check="future" class="form-control" id="edit-datetime" required>
                 </div>
                 <div class="alert alert-info mb-0">
                     <small>
@@ -858,7 +858,7 @@ th[onclick]:hover {
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-primary" onclick="submitEdit()">
+                <button type="button" class="btn btn-primary" onclick="submitEdit(this)">
                     💾 Save Changes
                 </button>
             </div>
@@ -935,7 +935,7 @@ th[onclick]:hover {
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-primary" onclick="submitSlotEdit()">
+                <button type="button" class="btn btn-primary" onclick="submitSlotEdit(this)">
                     💾 Save Changes
                 </button>
             </div>
@@ -963,8 +963,7 @@ th[onclick]:hover {
                     <label class="form-label">Post Content</label>
                     <textarea class="form-control" id="edit-content-textarea" rows="6" oninput="updateCharCount()"></textarea>
                 </div>
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <small class="text-muted">Character count: <span id="edit-char-count">0</span></small>
+                <div class="mb-3">
                     <small class="text-muted" id="edit-content-platform"></small>
                 </div>
                 
@@ -1011,7 +1010,7 @@ th[onclick]:hover {
                     <!-- URL Pane -->
                     <div id="content-url-pane" class="d-none">
                         <div class="input-group">
-                            <input type="url" class="form-control" id="edit-content-image-url-input" 
+                            <input type="url" data-check="url" class="form-control" id="edit-content-image-url-input" 
                                    placeholder="https://example.com/image.jpg">
                             <button class="btn btn-outline-secondary" type="button" onclick="previewContentImageUrl()" title="Preview">
                                 👁️
@@ -1781,7 +1780,7 @@ function checkLinkedInStatus() {
                             <a href="{{ url_for('linkedin_configure') }}" class="btn btn-sm btn-outline-secondary">
                                 Configure
                             </a>
-                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectLinkedIn()">
+                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectLinkedIn(this)">
                                 Disconnect
                             </button>
                         </div>
@@ -1819,8 +1818,8 @@ function checkLinkedInStatus() {
 }
 
 // Send a disconnect the user has confirmed, and say how it went.
-function sendDisconnect(name, url, recheck) {
-    return fetch(url, { method: 'POST' })
+function sendDisconnect(name, url, recheck, btn) {
+    return Insights.busy(btn, fetch(url, { method: 'POST' })
         .then(response => response.json())
         .then(data => {
             if (data.success) {
@@ -1832,10 +1831,10 @@ function sendDisconnect(name, url, recheck) {
         })
         .catch(error => {
             Insights.toast(Insights.explain(error, `Could not disconnect ${name}.`), 'error');
-        });
+        }), { label: 'Disconnecting...' });
 }
 
-async function disconnectLinkedIn() {
+async function disconnectLinkedIn(btn) {
     const yes = await Insights.confirm({
         title: 'Disconnect LinkedIn?',
         body: 'Insights signs out of every LinkedIn account, so posts queued for LinkedIn cannot go out until you connect it again.',
@@ -1843,7 +1842,7 @@ async function disconnectLinkedIn() {
         danger: true,
     });
     if (!yes) return;
-    sendDisconnect('LinkedIn', '{{ url_for("linkedin_disconnect") }}', checkLinkedInStatus);
+    sendDisconnect('LinkedIn', '{{ url_for("linkedin_disconnect") }}', checkLinkedInStatus, btn);
 }
 
 // Check Threads connection status
@@ -1872,7 +1871,7 @@ function checkThreadsStatus() {
                             <a href="{{ url_for('threads_configure') }}" class="btn btn-sm btn-outline-secondary">
                                 Configure
                             </a>
-                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectThreads()">
+                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectThreads(this)">
                                 Disconnect
                             </button>
                         </div>
@@ -1909,7 +1908,7 @@ function checkThreadsStatus() {
         .finally(() => onStatusCheckComplete('Threads', threadsData));
 }
 
-async function disconnectThreads() {
+async function disconnectThreads(btn) {
     const yes = await Insights.confirm({
         title: 'Disconnect Threads?',
         body: 'Insights signs out of every Threads account, so posts queued for Threads cannot go out until you connect it again.',
@@ -1917,7 +1916,7 @@ async function disconnectThreads() {
         danger: true,
     });
     if (!yes) return;
-    sendDisconnect('Threads', '{{ url_for("threads_disconnect") }}', checkThreadsStatus);
+    sendDisconnect('Threads', '{{ url_for("threads_disconnect") }}', checkThreadsStatus, btn);
 }
 
 // Check Instagram connection status
@@ -1948,7 +1947,7 @@ function checkInstagramStatus() {
                             <a href="{{ url_for('instagram_configure') }}" class="btn btn-sm btn-outline-secondary">
                                 Configure
                             </a>
-                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectInstagram()">
+                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectInstagram(this)">
                                 Disconnect
                             </button>
                         </div>
@@ -1986,7 +1985,7 @@ function checkInstagramStatus() {
         .finally(() => onStatusCheckComplete('Instagram', instagramData));
 }
 
-async function disconnectInstagram() {
+async function disconnectInstagram(btn) {
     const yes = await Insights.confirm({
         title: 'Disconnect Instagram?',
         body: 'Insights signs out of every Instagram account, so posts queued for Instagram cannot go out until you connect it again.',
@@ -1994,7 +1993,7 @@ async function disconnectInstagram() {
         danger: true,
     });
     if (!yes) return;
-    sendDisconnect('Instagram', '{{ url_for("instagram_disconnect") }}', checkInstagramStatus);
+    sendDisconnect('Instagram', '{{ url_for("instagram_disconnect") }}', checkInstagramStatus, btn);
 }
 
 // Check YouTube connection status
@@ -2020,7 +2019,7 @@ function checkYouTubeStatus() {
                             </div>
                         </div>
                         <div class="mt-2 d-flex flex-wrap gap-1">
-                            <button type="button" class="btn btn-sm btn-outline-danger" onclick="disconnectYouTube()">
+                            <button type="button" class="btn btn-sm btn-outline-danger" onclick="disconnectYouTube(this)">
                                 Disconnect
                             </button>
                         </div>
@@ -2058,7 +2057,7 @@ function checkYouTubeStatus() {
         .finally(() => onStatusCheckComplete('YouTube', youtubeData));
 }
 
-async function disconnectYouTube() {
+async function disconnectYouTube(btn) {
     const yes = await Insights.confirm({
         title: 'Disconnect YouTube?',
         body: 'Insights signs out of every YouTube channel, so posts queued for YouTube cannot go out until you connect it again.',
@@ -2066,7 +2065,7 @@ async function disconnectYouTube() {
         danger: true,
     });
     if (!yes) return;
-    sendDisconnect('YouTube', '{{ url_for("youtube_disconnect") }}', checkYouTubeStatus);
+    sendDisconnect('YouTube', '{{ url_for("youtube_disconnect") }}', checkYouTubeStatus, btn);
 }
 
 // Check Facebook connection status
@@ -2093,7 +2092,7 @@ function checkFacebookStatus() {
                             <a href="{{ url_for('facebook_configure') }}" class="btn btn-sm btn-outline-secondary">
                                 Configure
                             </a>
-                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectFacebook()">
+                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectFacebook(this)">
                                 Disconnect
                             </button>
                         </div>
@@ -2130,7 +2129,7 @@ function checkFacebookStatus() {
         .finally(() => onStatusCheckComplete('Facebook', facebookData));
 }
 
-async function disconnectFacebook() {
+async function disconnectFacebook(btn) {
     const yes = await Insights.confirm({
         title: 'Disconnect Facebook?',
         body: 'Insights signs out of every Facebook account, so posts queued for Facebook cannot go out until you connect it again.',
@@ -2138,7 +2137,7 @@ async function disconnectFacebook() {
         danger: true,
     });
     if (!yes) return;
-    sendDisconnect('Facebook', '{{ url_for("facebook_disconnect") }}', checkFacebookStatus);
+    sendDisconnect('Facebook', '{{ url_for("facebook_disconnect") }}', checkFacebookStatus, btn);
 }
 
 // Check Twitter/X connection status
@@ -2160,7 +2159,7 @@ function checkTwitterStatus() {
                             <strong class="truncated-text">@${data.username || data.display_name || 'X User'}</strong>
                         </div>
                         <div class="mt-2 d-flex flex-wrap gap-1">
-                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectTwitter()">
+                            <button class="btn btn-sm btn-outline-danger" onclick="disconnectTwitter(this)">
                                 Disconnect
                             </button>
                         </div>
@@ -2197,7 +2196,7 @@ function checkTwitterStatus() {
         .finally(() => onStatusCheckComplete('Twitter', twitterData));
 }
 
-async function disconnectTwitter() {
+async function disconnectTwitter(btn) {
     const yes = await Insights.confirm({
         title: 'Disconnect X?',
         body: 'Insights signs out of every X account, so posts queued for X cannot go out until you connect it again.',
@@ -2205,7 +2204,7 @@ async function disconnectTwitter() {
         danger: true,
     });
     if (!yes) return;
-    sendDisconnect('X', '{{ url_for("twitter_disconnect") }}', checkTwitterStatus);
+    sendDisconnect('X', '{{ url_for("twitter_disconnect") }}', checkTwitterStatus, btn);
 }
 
 async function postNow(ids, platforms, btn) {
@@ -2226,7 +2225,10 @@ async function postNow(ids, platforms, btn) {
     btn.disabled = true;
     btn.innerHTML = '⏳ Posting...';
     
-    const failed = await requestEach(ids, id => fetch(`/schedule/${id}/post-now`, { method: 'POST' }), 'Failed to post');
+    const failed = await requestEach(ids, id => {
+        if (ids.length > 1) btn.textContent = `Posting ${ids.indexOf(id) + 1} of ${ids.length}...`;
+        return fetch(`/schedule/${id}/post-now`, { method: 'POST' });
+    }, 'Failed to post');
     if (failed.length === 0) {
         btn.innerHTML = '✅ Posted!';
         btn.className = 'btn btn-sm btn-success';
@@ -2477,7 +2479,7 @@ function openEditModal(postId, currentScheduledFor, ids) {
     new bootstrap.Modal(document.getElementById('editModal')).show();
 }
 
-function submitEdit() {
+function submitEdit(btn) {
     const postId = document.getElementById('edit-post-id').value;
     const datetime = document.getElementById('edit-datetime').value;
     
@@ -2490,7 +2492,7 @@ function submitEdit() {
     formData.append('scheduled_for', datetime);
     formData.append('ids', document.getElementById('edit-post-ids').value || postId);
     
-    fetch(`/schedule/${postId}/edit`, {
+    return Insights.busy(btn, fetch(`/schedule/${postId}/edit`, {
         method: 'POST',
         body: formData
     })
@@ -2509,7 +2511,7 @@ function submitEdit() {
     })
     .catch(error => {
         Insights.toast(Insights.explain(error, 'Could not reschedule the post.'), 'error');
-    });
+    }), { label: 'Saving...' });
 }
 
 // Time Slot Management
@@ -2575,8 +2577,8 @@ document.getElementById('addSlotForm').addEventListener('submit', function(e) {
     });
 });
 
-function toggleSlot(slotId) {
-    fetch(`/schedule/slots/${slotId}/toggle`, { method: 'POST' })
+function toggleSlot(slotId, btn) {
+    return Insights.busy(btn, fetch(`/schedule/slots/${slotId}/toggle`, { method: 'POST' })
         .then(response => response.json())
         .then(data => {
             if (data.success) {
@@ -2587,7 +2589,7 @@ function toggleSlot(slotId) {
         })
         .catch(error => {
             Insights.toast(Insights.explain(error, 'Could not switch the time slot on or off.'), 'error');
-        });
+        }), { label: '' });
 }
 
 // The slot's row goes at once; Undo brings it back, and the delete is sent
@@ -2626,7 +2628,7 @@ function openEditSlotModal(slotId, dayOfWeek, timeSlot, platforms) {
     modal.show();
 }
 
-function submitSlotEdit() {
+function submitSlotEdit(btn) {
     const slotId = document.getElementById('edit-slot-id').value;
     const dayOfWeek = document.getElementById('edit-slot-day').value;
     const timeSlot = document.getElementById('edit-slot-time').value;
@@ -2648,7 +2650,7 @@ function submitSlotEdit() {
         });
     }
     
-    fetch(`/schedule/slots/${slotId}/edit`, {
+    return Insights.busy(btn, fetch(`/schedule/slots/${slotId}/edit`, {
         method: 'POST',
         body: formData
     })
@@ -2662,7 +2664,7 @@ function submitSlotEdit() {
     })
     .catch(error => {
         Insights.toast(Insights.explain(error, 'Could not update the time slot.'), 'error');
-    });
+    }), { label: 'Saving...' });
 }
 
 // Content editing functions
@@ -2701,14 +2703,16 @@ function openEditContentModal(postId, postType, platform, currentContent, curren
     // Load image library
     loadContentImageLibrary();
     
-    updateCharCount();
+    // The tightest limit among the platforms it goes to: text over it is cut there.
+    const limits = {{ CHAR_LIMITS|tojson }};
+    const short = String(platform).split(',').filter(p => limits[p]).sort((x, y) => limits[x] - limits[y])[0];
+    Insights.limit(document.getElementById('edit-content-textarea'), limits[short], short && platformLabels[short].replace(/^\S+ /, ''));
     new bootstrap.Modal(document.getElementById('editContentModal')).show();
 }
 
 function updateCharCount() {
     const textarea = document.getElementById('edit-content-textarea');
-    const count = textarea ? textarea.value.length : 0;
-    document.getElementById('edit-char-count').textContent = count;
+    if (textarea) Insights.limit(textarea);
 }
 
 // Image handling functions
@@ -2948,7 +2952,7 @@ document.addEventListener('click', function(e) {
     // Toggle slot button
     btn = e.target.closest('.toggle-slot-btn');
     if (btn) {
-        toggleSlot(Number(btn.dataset.slotId));
+        toggleSlot(Number(btn.dataset.slotId), btn);
         return;
     }
 

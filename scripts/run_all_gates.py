@@ -540,6 +540,21 @@ SUBSCRIPTION_GATES = [
 # static/insights-ui.js, and the ratchet that stops any chat adding the patterns
 # they replace. One script, one gate per claim, picked by argument.
 UX_GATES = [
+    ("check_feedback.py", "FEEDBACK_BUTTONS_OK",
+     "every page function that sends a change answers the press, and a field that saves itself says so",
+     ("buttons",)),
+    ("check_feedback.py", "FEEDBACK_UNDONE_OK",
+     "a mark or picture drawn before the server agrees is put back, with the reason, when it refuses",
+     ("undone",)),
+    ("check_feedback.py", "FEEDBACK_GENERATE_OK",
+     "Generate lists the steps the server is really on, to the person who started it and nobody else",
+     ("generate",)),
+    ("check_feedback.py", "FEEDBACK_BULK_OK",
+     "a run over many posts counts, stops when told, and shows every reason once",
+     ("bulk",)),
+    ("check_feedback.py", "FEEDBACK_FIELDS_OK",
+     "web addresses, times and lengths are checked as they are typed, against the limit that will cut them",
+     ("fields",)),
     ("check_ux.py", "UX_RATCHET_OK",
      "no template adds an alert, a native confirm, a toast copy, an unlabelled or untyped button, an image without alt or an inline color, and paid-off debt stays paid",
      ("ratchet",)),

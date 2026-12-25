@@ -353,6 +353,28 @@
         .insights-toast-actions { display: flex; align-items: center; gap: .25rem; flex: none; }
         .insights-toast-undo, .insights-toast-action { min-height: 2rem; font-weight: 600; }
         .insights-confirm-body { white-space: pre-line; }
+        /* A run of requests: sits with the toasts, so it is in view wherever the page is scrolled. */
+        .insights-progress {
+            pointer-events: auto;
+            background: var(--surface); color: var(--text);
+            border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-md);
+            padding: .75rem .9rem;
+        }
+        .insights-progress-text { font-weight: 600; }
+        .insights-progress-track { height: .5rem; margin: .5rem 0; }
+        .insights-progress-foot { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+        /* "Saving..." beside a field. No height, so nothing below it moves. */
+        .insights-saving { display: block; position: relative; height: 0; flex: 0 0 100%; }
+        .insights-saving-text {
+            position: absolute; right: 0; top: 2px; z-index: 5;
+            padding: 0 .5rem; border-radius: 999px; font-size: .75rem; line-height: 1.5rem;
+            background: var(--surface); color: var(--text); border: 1px solid var(--line);
+        }
+        .insights-steps { list-style: none; margin: 0; padding: 0; text-align: left; }
+        .insights-steps li { display: flex; align-items: center; gap: .6rem; padding: .2rem 0; }
+        .insights-steps .is-now { font-weight: 600; }
+        .insights-steps .spinner-border { flex: none; color: var(--brand-500); }
+        .insights-steps-mark { flex: none; width: 1rem; text-align: center; color: var(--ok); }
 
         /* ---------- Targets (law 2) ---------- */
         /* Icon-only buttons: use .btn-icon; it never shrinks below the target floor. */

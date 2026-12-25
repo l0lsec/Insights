@@ -812,7 +812,7 @@ const posts = (w) => w.fetches.filter(f => f.method === 'POST').map(f => [f.path
   await settle();
   out.cardDelete = { posts: posts(w), confirms: [...w.confirms], undos: [...w.undos], removed: card.removed,
                      offset: String(w.more().dataset.offset), badge: w.badge.textContent };
-  w = world({ replies: { '/toggle-used': { success: true, used: false } } });
+  w = world({ replies: { '/toggle-used': { success: true, used: true } } });
   const card2 = w.cards.find(c => c.n === 6);
   w.ctx.__card = card2;
   await w.run(`toggleUsed(1006, { closest: () => __card })`);
@@ -920,7 +920,7 @@ def section_actions():
           and cd["confirms"] == [] and cd["undos"] == ["Deleted this post from LinkedIn, Threads."],
           f"the card's own delete still sends every row and now keeps Load more in step: {cd}")
     cu = r["cardUsed"]
-    check(cu["posts"] == [["/compose/post/1006/toggle-used", "1006,5006", None, None]] and cu["usedUI"] == [[6, False]]
+    check(cu["posts"] == [["/compose/post/1006/toggle-used", "1006,5006", None, None]] and cu["usedUI"] == [[6, True]]
           and cu["rechecked"] == [6],
           f"the card's own used toggle still sends every row, redraws, and re-checks the filters: {cu}")
 

@@ -19,10 +19,18 @@ another toast, modal or spinner helper, and never load the file again from a pag
 | `Insights.busy(button, promiseOrFn, {label})` | Every button that starts slow work. Disabled with a spinner and `label` at once, restored when it settles, and a second click starts nothing. | 6 |
 | `Insights.explain(error, 'Could not save the post.')` | Turning a failure into words: context first, then why and what to do. Takes an Error, a fetch Response, `{status}`, the server's `{error}`, or a string; a message that reads like code is replaced. Set `error.userMessage` to pass your own wording. | 15 |
 | `Insights.fieldError(input, message, {focus})` | A problem with one field: shown under it, tied by `aria-describedby`, the value kept, cleared on the next edit. `''` clears it. | 8, 14, 15 |
+| `Insights.saving(field, promise)` | A field that saves itself on change: "Saving..." beside it at once, then "Saved". `onchange="Insights.saving(this, saveIt(5))"`, where `saveIt` resolves `false` when it did not save and says why. | 6 |
+| `Insights.progress({title, total})` | Many requests one after another: `p.step('LinkedIn')` before each, stop when `p.stopped`, always `p.close()`. Shows "Posting 3 of 12, LinkedIn", a bar and Stop. Say afterwards what failed and why, on screen. | 6, 15, 20 |
+| `Insights.follow(box, {form, kind, first})` | One long request: lists the steps it is really on, and how long the last one like it took. The route needs `@_tells_progress`, and `_say_progress(key, words)` at each step. Never invent a percentage. | 6 |
+| `data-check="url"`, `"future"`, `"handles"`; `min`/`max` on a number | A wrong value is explained under the field when it is left, and `acme.com` becomes `https://acme.com`. Nothing to call, but Save also asks `Insights.check(input, {focus: true})`. Every `type="url"` needs it. | 14, 15 |
+| `data-limit="280" data-limit-name="X"` | Live count under the field, and what will be cut when it is too long. `post_limit(platforms)` in a template gives both. After filling a field from a script, call `Insights.limit(field)`. | 14 |
 | `Insights.nextHour()` | The starting value of a `datetime-local` input. Never `toISOString().slice(0, 16)`: that is UTC, so it offers the wrong hour. Send the input's value as it is; the server checks it. | 13 |
 | `Insights.deferred(run, {message, hide, restore})` | **Undo** for deletes, clears and removals that stay inside Insights. `hide()` runs at once; the request is sent after 6 s unless Undo is pressed; on a failure `restore()` puts it back with Retry. Pass `o.keepalive` to `fetch` so leaving the page still sends it. | 15, 18 |
 | `Insights.done(message, {label, href})` | The end of a flow: what happened and the one next step as the toast's button, e.g. `Insights.done('Queued on LinkedIn for Tue 9:00.', {label: 'Open Schedule', href: '/schedule'})`. Stays 10 s. | 10, 20 |
 | `data-confirm`, `data-undo` on a `<form>`, `<a>` or `<button>` | The same two for server-rendered markup, with no script: `data-confirm="body" data-confirm-title="Disconnect LinkedIn?" data-confirm-label="Disconnect" data-confirm-danger`, and `data-undo="Deleted the feed." data-undo-row="tr" data-undo-then="reload"` (hides the row, submits after the Undo window). | 14, 15 |
+
+**Every press is answered.** A function that sends a change uses `Insights.busy`, or draws the result at once and puts
+it back if the server refuses. `python scripts/check_feedback.py buttons` finds the ones that do neither.
 
 `showToast(message, type)` still works and goes to `Insights.toast` (`'danger'` counts as `'error'`).
 `Insights.confirm` needs a `confirmLabel` that names the action ("Post now", "Disconnect", "Move 3 posts"; never OK or

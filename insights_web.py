@@ -13,6 +13,7 @@ except ImportError:
     pass
 
 import calendar
+import functools
 import io
 import csv
 import math
@@ -326,6 +327,7 @@ from insights import (
     fetch_youtube_metadata,
     generate_youtube_thumbnail,
     suggested_thumbnail_prompt,
+    tell_progress,
 )
 # Content agent orchestrator. Safe to import at top: content_agent (and the
 # research_engine/web_search it pulls in) only late-import insights_web inside
@@ -2844,7 +2846,54 @@ def _article_brand(article):
     return brand_profile.pick_brand(article['brand_id'], use_default=True)
 
 
+# What each running generation is doing, by the progress_id its page made up. In
+# memory: it is only worth reading while the request that fills it is running.
+_generating: dict[str, dict] = {}
+_generating_lock = threading.Lock()
+
+
+def _tells_progress(view):
+    """Let the page that sent this request ask, at /generating/<id>, how far it is."""
+    @functools.wraps(view)
+    def told(*args, **kwargs):
+        progress_id = request.form.get('progress_id', '')
+        if not re.fullmatch(r'[a-z0-9-]{8,64}', progress_id):
+            return view(*args, **kwargs)
+        steps: dict[str, str] = {}
+
+        def tell(key, words):
+            with _generating_lock:
+                steps[key] = words
+
+        with _generating_lock:
+            _generating[progress_id] = {'user_id': session.get('user_id'), 'steps': steps}
+        token = tell_progress.set(tell)
+        try:
+            return view(*args, **kwargs)
+        finally:
+            tell_progress.reset(token)
+            with _generating_lock:
+                _generating.pop(progress_id, None)
+    return told
+
+
+def _say_progress(key: str, words: str) -> None:
+    tell = tell_progress.get()
+    if tell:
+        tell(key, words)
+
+
+@app.route('/generating/<progress_id>')
+def generating_progress(progress_id: str):
+    """The steps of a running generation, oldest first; the last one is under way."""
+    with _generating_lock:
+        job = _generating.get(progress_id)
+        mine = job is not None and job['user_id'] == session.get('user_id')
+        return jsonify({"steps": list(job['steps'].values()) if mine else []})
+
+
 @app.route('/article/<int:article_id>/social', methods=['POST'])
+@_tells_progress
 def generate_article_social(article_id: int):
     """Generate social media promotional copy for an article and save to database."""
     article = get_article(article_id)
@@ -2886,6 +2935,7 @@ def generate_article_social(article_id: int):
         )
         
         # Save generated posts to database
+        _say_progress('save', 'Saving the posts')
         saved_posts = {}
         for platform, copy_data in social_copy.items():
             posts = copy_data if isinstance(copy_data, list) else [copy_data]
@@ -7609,6 +7659,19 @@ def _inject_publish_targets():
             'CONNECTED_PLATFORMS': _connected_platforms()}
 
 
+def _post_limit(platforms) -> dict:
+    """The shortest limit among these platforms, as {limit, name}. Publishing cuts
+    the text there, so the editors say so while it is typed."""
+    platform = min((p for p in platforms if p in social_publisher.CHAR_LIMITS),
+                   key=social_publisher.CHAR_LIMITS.get, default=None)
+    return {"limit": social_publisher.CHAR_LIMITS[platform], "name": "X" if platform == "twitter" else platform_name(platform)} if platform else {}
+
+
+@app.context_processor
+def _inject_post_limits():
+    return {"post_limit": _post_limit, "CHAR_LIMITS": social_publisher.CHAR_LIMITS}
+
+
 def _connected_platforms():
     """Platforms with at least one account that can post right now.
 
@@ -8784,6 +8847,7 @@ def _condense_notice(meta):
 
 
 @app.route('/compose/generate', methods=['POST'])
+@_tells_progress
 def compose_generate():
     """Generate social media posts using LLM based on source type."""
     source_type = request.form.get('source_type', 'freeform')
@@ -8798,6 +8862,8 @@ def compose_generate():
 
     if source_type not in ('image', 'file') and not content:
         return jsonify({"error": "Content is required"}), 400
+    if source_type == 'url':
+        content = brand_profile.tidy_address(content)
 
     if not platforms:
         platforms = ['linkedin', 'threads', 'twitter']
@@ -8833,6 +8899,7 @@ def compose_generate():
         elif source_type == 'url':
             if is_github_repo_url(content):
                 owner, repo_name = parse_github_repo_url(content)
+                _say_progress('read', 'Opening the repository')
                 repo_data = fetch_github_repo(owner, repo_name)
                 gh_extra = extra_context or ""
                 gh_extra = f"This content is from the GitHub repository {repo_data['title']}. Include the repo URL ({content}) as credit.\n{gh_extra}".strip()
@@ -8932,6 +8999,7 @@ def compose_generate():
                     "error": f"Unsupported file type. Supported formats: "
                              f"{document_extractor.accept_attribute()}"
                 }), 400
+            _say_progress('read', 'Opening the document')
             try:
                 file_bytes = upload.read()
                 extracted_text = document_extractor.extract_text(file_bytes, upload.filename)
@@ -8968,6 +9036,7 @@ def compose_generate():
             import mimetypes
             files = request.files.getlist('images')
             recall_urls = request.form.getlist('recall_image_urls')
+            _say_progress('read', 'Opening the images')
 
             images_payload = []
             first_image_bytes = None
@@ -9055,6 +9124,7 @@ def compose_generate():
             return jsonify({"error": f"Unknown source type: {source_type}"}), 400
         
         # Save generated posts to database
+        _say_progress('save', 'Saving the posts')
         if source_type == 'file':
             source_label = f"[File: {file_display_name}]"
         elif content:
@@ -13105,6 +13175,7 @@ def reextract_source(source_id: int):
 
 
 @app.route('/compose/generate-from-source', methods=['POST'])
+@_tells_progress
 def compose_generate_from_source():
     """Generate posts from a saved URL source."""
     source_id = request.form.get('source_id', type=int)
@@ -13171,6 +13242,7 @@ def compose_generate_from_source():
         )
 
         update_url_source_last_used(source_id)
+        _say_progress('save', 'Saving the posts')
         
         # Normalize platform names and filter hallucinated platforms
         requested_platforms = {p.lower() for p in platforms}

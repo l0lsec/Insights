@@ -30,7 +30,10 @@ the answers and the assertions stay exactly as they were:
     done(m, next)     -> stubs.done(m, next) if given, then stubs.showToast(m, 'success'), else toast
     busy(btn, work)   -> runs work
     fieldError(i, m)  -> stubs.fieldError(i, m) if given, else toast(m, 'error')
-    nextHour          -> the real one
+    nextHour, check   -> the real ones
+    saving(el, work)  -> work
+    progress(o)       -> counts steps; stubs.progress(o, p) on close, if given
+    follow(box, o)    -> stubs.follow(o, worked) at the end, if given
     explain           -> the real one, read from static/insights-ui.js, so a harness
                          asserts the copy users actually see
 
@@ -78,6 +81,17 @@ const makeInsights = (() => {
       async busy(btn, work) { return typeof work === 'function' ? work() : work; },
       explain: (err, context) => realUi.explain(err, context),
       nextHour: () => realUi.nextHour(),
+      check: (input) => realUi.check(input),
+      limit() {},
+      saving: (field, work) => work,
+      progress(o) {
+        const p = { stopped: false, steps: 0, step() { p.steps++; }, close() { if (typeof stubs.progress === 'function') stubs.progress(o, p); } };
+        return p;
+      },
+      follow(box, o) {
+        o.form.append('progress_id', 'gate-progress');
+        return { end(worked) { if (typeof stubs.follow === 'function') stubs.follow(o, worked); } };
+      },
       fieldError(input, message) {
         if (typeof stubs.fieldError === 'function') stubs.fieldError(input, message);
         else if (message) toast(message, 'error');

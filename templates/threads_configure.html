@@ -210,7 +210,7 @@ THREADS_REDIRECT_URI={{ request.url_root }}threads/callback</code></pre>
                 <hr>
                 <p class="mb-0 text-muted small">
                     To refresh your profile info and token, 
-                    <a href="#" onclick="disconnectAndReconnect(); return false;" class="text-primary">disconnect and reconnect</a> your Threads account.
+                    <a href="#" onclick="disconnectAndReconnect(this); return false;" class="text-primary">disconnect and reconnect</a> your Threads account.
                 </p>
             </div>
         </div>
@@ -221,7 +221,7 @@ THREADS_REDIRECT_URI={{ request.url_root }}threads/callback</code></pre>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
 
 <script>
-async function disconnectAndReconnect() {
+async function disconnectAndReconnect(link) {
     // Leaves Insights: the platform's tokens are deleted, so ask first, by name.
     const yes = await Insights.confirm({
         title: 'Disconnect Threads and reconnect?',
@@ -230,20 +230,22 @@ async function disconnectAndReconnect() {
         danger: true
     });
     if (!yes) return;
-    try {
-        const response = await fetch('{{ url_for("threads_disconnect") }}', { method: 'POST' });
-        const data = await response.json().catch(() => ({}));
-        if (response.ok && data.success) {
-            Insights.toast('Disconnected Threads. Opening Threads so you can reconnect.', 'success');
-            window.location.href = '{{ url_for("threads_auth") }}';
-            return;
+    await Insights.busy(link, async () => {
+        try {
+            const response = await fetch('{{ url_for("threads_disconnect") }}', { method: 'POST' });
+            const data = await response.json().catch(() => ({}));
+            if (response.ok && data.success) {
+                Insights.toast('Disconnected Threads. Opening Threads so you can reconnect.', 'success');
+                window.location.href = '{{ url_for("threads_auth") }}';
+                return;
+            }
+            Insights.toast(Insights.explain(data.error ? { error: data.error, status: response.status } : response,
+                'Could not disconnect Threads, so it is still connected.'), 'error');
+        } catch (error) {
+            console.error('Error:', error);
+            Insights.toast(Insights.explain(error, 'Could not disconnect Threads, so it is still connected.'), 'error');
         }
-        Insights.toast(Insights.explain(data.error ? { error: data.error, status: response.status } : response,
-            'Could not disconnect Threads, so it is still connected.'), 'error');
-    } catch (error) {
-        console.error('Error:', error);
-        Insights.toast(Insights.explain(error, 'Could not disconnect Threads, so it is still connected.'), 'error');
-    }
+    }, { label: 'Disconnecting...' });
 }
 </script>
 

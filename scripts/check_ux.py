@@ -301,7 +301,8 @@ def mode_shell():
         if boot_tag.search(text) and "{% extends" in text:
             fail(f"{rel(path)} extends base.html and loads Bootstrap's JS a second time")
     js = read(UI_JS)
-    for name in ("toast", "confirm", "busy", "explain", "fieldError", "deferred", "done"):
+    for name in ("toast", "confirm", "busy", "explain", "fieldError", "deferred", "done",
+                 "saving", "progress", "follow", "check", "limit", "nextHour"):
         if not re.search(rf"\b{name}: {name}\b", js):
             fail(f"insights-ui.js does not export Insights.{name}")
     if "global.showToast = function" not in js:
@@ -372,6 +373,12 @@ MUTANTS = [
      "if (!wantsConfirm && !wantsUndo) return;"),
     ("a data-undo row stays visible", "hide: function () { row.hidden = true; },", "hide: function () {},"),
     ("done hides the next step", "opts.action = { label: next.label, run: next.run || function () { global.location.href = next.href; } };", ""),
+    ("saving claims what was not saved", "if (saved === false) { clear(); return; }", ""),
+    ("progress counts the one it is on as finished", "track.set(at / total);\n            at += 1;", "at += 1;\n            track.set(at / total);"),
+    ("Stop does nothing", "state.stopped = true;", ""),
+    ("follow never stops asking", "if (!live) return;\n            Promise.resolve(global.fetch(", "Promise.resolve(global.fetch("),
+    ("a wrong value waits for Save", "doc.addEventListener('change', onFieldChange, true);", ""),
+    ("an emoji counts twice", "Array.from(String(text).trim()).length", "String(text).trim().length"),
     ("a data-confirm button runs its handler on Cancel", "if (event.stopImmediatePropagation) event.stopImmediatePropagation();", ""),
 ]
 

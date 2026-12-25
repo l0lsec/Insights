@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import types
+from contextvars import ContextVar
 from typing import List
 from urllib.parse import urlparse, parse_qs
 
@@ -434,6 +435,30 @@ def ask_for_json(role: str, parts: list, category: str, max_tokens: int = 3000) 
 _LOCAL_BATCH_SIZE = 1
 
 
+# Who to tell what a long generation is doing right now: a function (key, words), or
+# None. Set for one request by insights_web, so the functions here need no argument
+# for it. A key said again replaces its words ("part 3 of 9"); a new key is a new step.
+tell_progress: ContextVar = ContextVar("insights_tell_progress", default=None)
+
+
+def _progress(key: str, words: str) -> None:
+    tell = tell_progress.get()
+    if tell:
+        tell(key, words)
+
+
+_PROGRESS_NAMES = {"linkedin": "LinkedIn", "threads": "Threads", "twitter": "X", "facebook": "Facebook",
+                   "instagram": "Instagram", "youtube": "YouTube"}
+
+
+def _writing(platforms: list[str], posts_per_platform: int, done: int | None = None) -> None:
+    names = [_PROGRESS_NAMES.get(p, p) for p in platforms]
+    where = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    total = posts_per_platform * len(platforms)
+    words = f"Writing {total} post{'' if total == 1 else 's'} for {where}"
+    _progress("write", words if done is None else f"{words}: {done} done")
+
+
 def _build_format_instruction(platforms: list[str], posts_per_platform: int) -> str:
     """Build the JSON format instruction appended to every LLM prompt."""
     platform_keys = ", ".join(f'"{p}"' for p in platforms)
@@ -473,6 +498,7 @@ def _batch_generate(client, model, messages_fn, platforms, posts_per_platform,
         return _extract_json_from_llm(resp.choices[0].message.content.strip())
 
     if posts_per_platform <= batch_size:
+        _writing(platforms, posts_per_platform)
         return _call(platforms, posts_per_platform)
 
     merged: dict[str, list] = {p: [] for p in platforms}
@@ -483,6 +509,8 @@ def _batch_generate(client, model, messages_fn, platforms, posts_per_platform,
         if shortest >= posts_per_platform:
             break
         need = min(batch_size, posts_per_platform - shortest)
+        _writing(platforms, posts_per_platform,
+                 done=sum(min(len(merged[p]), posts_per_platform) for p in platforms))
         result = _call(platforms, need)
         if result:
             for p in platforms:
@@ -1066,6 +1094,7 @@ def generate_social_copy(
             )
 
         logger.debug("Generating %d social media post(s) per platform for: %s", posts_per_platform, article_topic)
+        _writing(platforms, posts_per_platform)
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -1288,6 +1317,7 @@ def generate_posts_from_url(
         platforms = ["linkedin", "threads", "twitter"]
 
     # ── Fetch the URL content ──────────────────────────────────────────
+    _progress("read", "Opening the page")
     try:
         downloaded = trafilatura.fetch_url(url)
 
@@ -1540,7 +1570,9 @@ def condense_document_text(
 
     def _summarize_all(pieces: list[str]) -> list[str]:
         out = []
-        for piece in pieces:
+        for number, piece in enumerate(pieces, 1):
+            _progress("condense", "Reading all of it for the key points"
+                      + (f", part {number} of {len(pieces)}" if len(pieces) > 1 else ""))
             try:
                 summary = _summarize_chunk(client, model, piece, use_local, provider)
                 if summary:
@@ -1846,6 +1878,7 @@ def generate_posts_from_images(
             len(images),
             "Ollama" if use_local else "OpenAI",
         )
+        _writing(platforms, posts_per_platform)
         response = client.chat.completions.create(
             model=model,
             messages=[

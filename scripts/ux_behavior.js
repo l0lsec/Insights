@@ -151,7 +151,8 @@ function world(opts = {}) {
   const sent = [];
   const win = {
     FormData: class { constructor(form) { this.form = form; } },
-    fetch: (url, init) => { sent.push({ url, init: init || {} }); return Promise.resolve({ ok: opts.fetchOk !== false, status: opts.fetchOk === false ? 500 : 200 }); },
+    localStorage: { kept: {}, getItem(k) { return k in this.kept ? this.kept[k] : null; }, setItem(k, v) { this.kept[k] = String(v); } },
+    fetch: (url, init) => { sent.push({ url, init: init || {} }); if (opts.reply) return Promise.resolve({ ok: true, json: () => Promise.resolve(opts.reply()) }); return Promise.resolve({ ok: opts.fetchOk !== false, status: opts.fetchOk === false ? 500 : 200 }); },
     location: { reloads: 0, href: '', reload() { this.reloads++; } },
     document, console, Promise, WeakMap, setImmediate,
     navigator: { onLine: true },
@@ -485,6 +486,86 @@ const buttonByText = (root, text) => { let hit = null; root.walk(n => { if (!hit
     fired = w.document.fire('click', b); await flush();
     confirmButton(w).click(); await fired; await flush();
     ok(ran === 1, `Confirm did not run the handler exactly once (${ran})`);
+  });
+
+  const field = (w, attrs, value) => {
+    const holder = w.document.createElement('div'), input = w.document.createElement('input');
+    Object.keys(attrs).forEach(k => input.setAttribute(k, attrs[k]));
+    input.value = value; holder.appendChild(input); w.document.body.appendChild(holder);
+    return input;
+  };
+  const noteOf = input => input.parentNode.childNodes.slice(1).map(n => n.textContent).join('|');
+
+  await test('saving_says_so_at_once_and_when_done', async () => {
+    const w = world(), input = field(w, {}, 'x'); let finish;
+    w.I.saving(input, new Promise(r => { finish = r; }));
+    ok(noteOf(input) === 'Saving...', `no note at once: ${noteOf(input)}`);
+    finish(true); await flush();
+    ok(noteOf(input) === 'Saved', 'it never said Saved');
+    await w.clock.tick(2000); ok(noteOf(input) === '', 'the note stayed');
+    w.I.saving(input, Promise.resolve(false)); await flush();
+    ok(noteOf(input) === '', 'it said Saved, or stayed, for something that was not saved');
+    w.I.saving(input, Promise.reject(new Error('x'))); await flush();
+    ok(noteOf(input) === '', 'the note stayed after a failure');
+    ok(w.I.saving(input, undefined) === undefined && noteOf(input) === '', 'nothing to save still drew a note');
+  });
+
+  await test('progress_counts_stops_and_guards_the_page', async () => {
+    const w = world(), p = w.I.progress({ title: 'Posting', total: 3 });
+    const panel = () => w.region.querySelector('.insights-progress');
+    const leave = () => { const e = { type: 'beforeunload', asked: false, preventDefault() { this.asked = true; } }; w.win.listeners.beforeunload.forEach(fn => fn(e)); return e.asked; };
+    const fill = () => w.region.querySelector('.progress-bar').getAttribute('style');
+    p.step('LinkedIn'); ok(/Posting 1 of 3, LinkedIn/.test(panel().textContent) && fill() === 'width: 0%', 'the first one counted as finished');
+    p.step('X'); ok(/2 of 3, X/.test(panel().textContent) && fill() === 'width: 33%', `the bar is not what is finished: ${fill()}`);
+    for (let i = 0; i < 6; i++) w.I.toast('note ' + i, 'info');
+    ok(panel(), 'other messages pushed the progress away');
+    ok(leave(), 'the page can be left mid-run without a word');
+    ok(p.stopped === false, 'stopped before Stop'); buttonByText(panel(), 'Stop').click(); ok(p.stopped === true, 'Stop did not stop it');
+    p.close(); ok(!panel() && !leave(), 'it stayed, or still held the page, after close');
+    w.I.progress({ title: 'Posting', total: 1 }).step(); ok(!panel(), 'one item drew a counter');
+  });
+
+  await test('follow_shows_only_what_the_server_said', async () => {
+    let steps = []; const w = world({ reply: () => ({ steps }) });
+    const box = w.document.createElement('div'), form = { append(k, v) { this[k] = v; } };
+    w.document.body.appendChild(box);
+    w.win.localStorage.setItem('insights-took:a:40', '42');
+    const job = w.I.follow(box, { form, kind: 'a:40', first: 'Sending' });
+    ok(/^[a-z0-9-]{8,64}$/.test(form.progress_id), `the server would refuse this id: ${form.progress_id}`);
+    ok(/Sending/.test(box.textContent) && /last one like this took 42 seconds/.test(box.textContent), box.textContent);
+    steps = ['Opening the page', 'Writing 40 posts']; await w.clock.tick(500);
+    ok(w.sent[0].url === '/generating/' + form.progress_id, 'it asked somewhere else');
+    const rows = []; box.walk(n => { if (n.tagName === 'LI') rows.push(n.className + ':' + n.textContent); });
+    ok(rows.join('|') === 'is-done:\u2713Opening the page|is-now:Writing 40 posts', rows.join('|'));
+    job.end(true); const asked = w.sent.length; await w.clock.tick(5000);
+    ok(w.sent.length === asked, 'it kept asking after the end');
+    ok(w.win.localStorage.getItem('insights-took:a:40') === '1', 'the time it took was not kept');
+    ok(!/%/.test(box.textContent), 'a percentage nobody knows');
+  });
+
+  await test('check_explains_a_field_when_it_is_left', async () => {
+    const w = world(), leave = async (attrs, value) => { const i = field(w, attrs, value); w.document.fire('change', i); await w.clock.tick(1000); return [i.value, noteOf(i)]; };
+    const same = async (attrs, value) => { const [v, n] = await leave(attrs, value); ok(v === value && n === '', `${value} was refused or changed: ${v} ${n}`); };
+    const refused = async (attrs, value, why) => { const [v, n] = await leave(attrs, value); ok(v === value && why.test(n), `${value}: kept ${v}, said ${n}`); };
+    ok((await leave({ 'data-check': 'url' }, ' acme.com/a?b=1 '))[0] === 'https://acme.com/a?b=1', 'a plain address was not completed');
+    for (const good of ['https://acme.com', 'http://localhost:5001/x.png', 'http://192.168.1.4:5001/a', '/static/uploads/a.png', 'https://a.co/x(1)#y', '']) await same({ 'data-check': 'url' }, good);
+    for (const bad of ['acme', 'two words.com', 'ftp://acme.com', 'javascript://acme.com']) await refused({ 'data-check': 'url' }, bad, /not a web address/);
+    await refused({ 'data-check': 'future' }, '2020-01-01T09:00', /already passed/); await same({ 'data-check': 'future' }, '2099-01-01T09:00');
+    await same({ 'data-check': 'handles', 'data-most': '3' }, '@a.b, c_d'); await refused({ 'data-check': 'handles' }, 'jane doe', /"jane doe" is not a username/);
+    await refused({ 'data-check': 'handles', 'data-most': '1' }, 'a, b', /At most 1/);
+    await refused({ type: 'number', min: '1', max: '10' }, '11', /from 1 to 10/); await refused({ type: 'number', min: '0' }, '-1', /0 or more/);
+    await same({ type: 'number', min: '1', max: '10' }, '10'); await same({ type: 'text' }, 'anything');
+    const i = field(w, { type: 'number', min: '1', max: '10' }, '11'); w.document.fire('change', i); ok(noteOf(i), 'nothing said');
+    i.value = '5'; i.dispatch('input'); ok(!noteOf(i) && w.I.check(i) === true, 'the message outlived the mistake');
+  });
+
+  await test('limit_counts_what_would_be_cut', async () => {
+    const w = world(), i = field(w, { 'data-limit': '5', 'data-limit-name': 'X' }, 'abc');
+    w.document.fire('input', i); ok(noteOf(i) === '3 of 5 characters (X)', noteOf(i));
+    i.value = 'abcde\u{1F600}\u{1F600}'; w.document.fire('input', i);
+    ok(/^7 of 5 characters. The last 2 will be cut on X/.test(noteOf(i)), `an emoji is one character: ${noteOf(i)}`);
+    w.I.limit(i, 9, 'Threads'); ok(noteOf(i) === '7 of 9 characters (Threads)', noteOf(i));
+    w.I.limit(i, undefined, undefined); ok(noteOf(i) === '', 'a count without a limit');
   });
 
   process.stdout.write(JSON.stringify(results) + '\n');
