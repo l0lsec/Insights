@@ -842,6 +842,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _init_brand_tables(conn)
         _init_results_tables(conn)
         _init_plan_tables(conn)
+        _init_video_tables(conn)
         _init_graphics_columns(conn)
         conn.commit()
 
@@ -6045,6 +6046,26 @@ def query_library_files(
         return rows, int(total)
 
 
+def library_videos(scan_id: int, search: str | None = None, limit: int = 24, db_path: str = DB_PATH) -> tuple[List[sqlite3.Row], int]:
+    """Videos worth cutting: the ones already on this computer first, then the newest.
+
+    Under 5 MB they are nearly all the three seconds a phone films around a photo, so
+    those only show when somebody searches.
+    """
+    where, params = "scan_id = ? AND kind = 'video'", [scan_id]
+    if search:
+        where += " AND (rel_path LIKE ? OR caption LIKE ?)"
+        params += [f"%{search}%"] * 2
+    else:
+        where += " AND size >= 5000000"
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        total = conn.execute(f"SELECT COUNT(*) FROM library_files WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(f"SELECT * FROM library_files WHERE {where} ORDER BY materialized DESC, captured_at DESC, id DESC LIMIT ?",
+                            (*params, int(limit))).fetchall()
+    return rows, int(total)
+
+
 def list_library_events(scan_id: int, category: Optional[str] = None,
                         limit: int = 200, offset: int = 0,
                         db_path: str = DB_PATH) -> List[sqlite3.Row]:
@@ -8616,5 +8637,236 @@ def clear_planned_posts(brand_id: int, date_from: str, date_to: str, db_path: st
         count = conn.execute(f"SELECT COUNT(DISTINCT idea_id) FROM planned_posts WHERE {where}",
                              (brand_id, date_from, date_to)).fetchone()[0]
         conn.execute(f"DELETE FROM planned_posts WHERE {where}", (brand_id, date_from, date_to))
+        conn.commit()
+    return count
+
+
+# --- Videos: clips, captions and shapes ---
+#
+# A project is one video the owner brought and what is wanted from it. A clip is
+# one stretch of it, or the whole of it for captions and shapes. The files are in a
+# folder of their own (video_studio.FOLDER); a library video stays where it is.
+#
+# Work is done by one background worker, one thing at a time:
+#
+#     project  queued -> working -> ready, or failed with a reason
+#     clip     draft -> queued -> working -> done, or failed with a reason
+#
+# "attempts" counts starts, so a video that takes the app down is not tried forever.
+
+_VIDEO_UPDATABLE = {"name", "job", "brand_id", "path", "size_bytes", "duration", "width", "height", "info", "settings", "words",
+                    "language", "status", "step", "progress", "error", "attempts"}
+_CLIP_UPDATABLE = {"position", "first_word", "last_word", "start", "end", "title", "why", "post", "crop", "keep", "status",
+                   "progress", "error", "attempts", "file", "made_with", "video_url", "url_for", "standalone_post_id"}
+_VIDEO_JSON = {"settings": dict, "info": dict, "words": list}
+
+
+def _init_video_tables(conn) -> None:
+    """Create the video tables. Safe to repeat."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS video_projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            folder TEXT NOT NULL,
+            name TEXT NOT NULL,
+            job TEXT NOT NULL,
+            path TEXT,
+            library_file_id INTEGER,
+            brand_id INTEGER,
+            size_bytes INTEGER,
+            duration REAL,
+            width INTEGER,
+            height INTEGER,
+            info TEXT,
+            settings TEXT,
+            words TEXT,
+            language TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            step TEXT,
+            progress REAL NOT NULL DEFAULT 0,
+            error TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT,
+            updated_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS video_clips (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            first_word INTEGER,
+            last_word INTEGER,
+            start REAL NOT NULL,
+            "end" REAL NOT NULL,
+            title TEXT,
+            why TEXT,
+            post TEXT,
+            crop REAL NOT NULL DEFAULT 0.5,
+            keep INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'draft',
+            progress REAL NOT NULL DEFAULT 0,
+            error TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            file TEXT,
+            made_with TEXT,
+            video_url TEXT,
+            url_for TEXT,
+            standalone_post_id INTEGER,
+            updated_at TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_video_clips_project ON video_clips(project_id, position)")
+
+
+def _video_row(row) -> dict:
+    video = dict(row)
+    for key, kind in _VIDEO_JSON.items():
+        if key in video:
+            value = _json_or(video[key], None)
+            video[key] = value if isinstance(value, kind) else None if key == "words" else kind()
+    return video
+
+
+def _video_update(table: str, allowed: set, row_id: int, only_if: str | None, fields: dict, db_path: str) -> bool:
+    sets = {key: json.dumps(value) if key in _VIDEO_JSON and value is not None else value
+            for key, value in fields.items() if key in allowed}
+    if not sets:
+        return False
+    sets["updated_at"] = datetime.utcnow().isoformat(timespec="seconds")
+    sql = f"UPDATE {table} SET " + ", ".join(f'"{key}" = ?' for key in sets) + " WHERE id = ?"
+    params = [*sets.values(), row_id]
+    if only_if:
+        sql += " AND status = ?"
+        params.append(only_if)
+    with sqlite3.connect(db_path) as conn:
+        changed = conn.execute(sql, params).rowcount > 0
+        conn.commit()
+    return changed
+
+
+def add_video_project(folder: str, name: str, job: str, settings: dict, path: str | None = None, library_file_id: int | None = None,
+                      brand_id: int | None = None, size_bytes: int | None = None, db_path: str = DB_PATH) -> int:
+    """Take on a video. The worker starts on it when it is next free."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO video_projects (folder, name, job, settings, path, library_file_id, brand_id, size_bytes, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (folder, name, job, json.dumps(settings), path, library_file_id, brand_id, size_bytes, now, now))
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_video_project(project_id: int, db_path: str = DB_PATH) -> Optional[dict]:
+    """A project with its words and settings read, or None."""
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM video_projects WHERE id = ?", (project_id,)).fetchone()
+    return _video_row(row) if row else None
+
+
+def video_project_status(project_id: int, db_path: str = DB_PATH) -> Optional[str]:
+    """Just the status, asked often while a video is being worked on. None once it was deleted."""
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT status FROM video_projects WHERE id = ?", (project_id,)).fetchone()
+    return row[0] if row else None
+
+
+def list_video_projects(db_path: str = DB_PATH) -> List[dict]:
+    """Every project, newest first, without its words but with ``clips`` and ``made`` counted."""
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT p.id, p.folder, p.name, p.job, p.path, p.library_file_id, p.brand_id, p.size_bytes, p.duration, p.status, "
+            "p.step, p.progress, p.error, p.created_at, COUNT(c.id) AS clips, "
+            "COALESCE(SUM(c.status = 'done'), 0) AS made, COALESCE(SUM(c.status IN ('queued', 'working')), 0) AS making, "
+            "COALESCE(SUM(c.standalone_post_id IS NOT NULL), 0) AS added "
+            "FROM video_projects p LEFT JOIN video_clips c ON c.project_id = p.id GROUP BY p.id ORDER BY p.id DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_video_project(project_id: int, db_path: str = DB_PATH, only_if: str | None = None, **fields) -> bool:
+    """Write the given columns; with ``only_if``, only while the project has that status."""
+    return _video_update("video_projects", _VIDEO_UPDATABLE, project_id, only_if, fields, db_path)
+
+
+def delete_video_project(project_id: int, db_path: str = DB_PATH) -> None:
+    """Forget a project and its clips. Drafts already in Compose stay."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM video_clips WHERE project_id = ?", (project_id,))
+        conn.execute("DELETE FROM video_projects WHERE id = ?", (project_id,))
+        conn.commit()
+
+
+def add_video_clips(project_id: int, clips: List[dict], db_path: str = DB_PATH) -> List[int]:
+    """Add clips after the ones a project has, all or none."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    made = []
+    with sqlite3.connect(db_path) as conn:
+        last = conn.execute("SELECT COALESCE(MAX(position), 0) FROM video_clips WHERE project_id = ?", (project_id,)).fetchone()[0]
+        for position, clip in enumerate(clips, start=last + 1):
+            made.append(conn.execute(
+                'INSERT INTO video_clips (project_id, position, first_word, last_word, start, "end", title, why, post, updated_at) '
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (project_id, position, clip.get("first_word"), clip.get("last_word"), clip["start"], clip["end"],
+                 clip.get("title"), clip.get("why"), clip.get("post"), now)).lastrowid)
+        conn.commit()
+    return made
+
+
+def list_video_clips(project_id: int, db_path: str = DB_PATH) -> List[dict]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM video_clips WHERE project_id = ? ORDER BY position, id", (project_id,))]
+
+
+def get_video_clip(clip_id: int, db_path: str = DB_PATH) -> Optional[dict]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM video_clips WHERE id = ?", (clip_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def update_video_clip(clip_id: int, db_path: str = DB_PATH, only_if: str | None = None, **fields) -> bool:
+    """Write the given columns; with ``only_if``, only while the clip has that status."""
+    return _video_update("video_clips", _CLIP_UPDATABLE, clip_id, only_if, fields, db_path)
+
+
+def delete_video_clip(clip_id: int, db_path: str = DB_PATH) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM video_clips WHERE id = ?", (clip_id,))
+        conn.commit()
+
+
+def claim_video_work(db_path: str = DB_PATH) -> Optional[tuple]:
+    """Take the next thing to do: ``("project" or "clip", id, attempts)``, or None.
+
+    A video is made ready before any clip of another is rendered, because someone is
+    waiting to see its moments. Taking it counts as an attempt, in the same step.
+    """
+    with sqlite3.connect(db_path, timeout=20) as conn:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        found = None
+        for kind, table in (("project", "video_projects"), ("clip", "video_clips")):
+            row = conn.execute(f"SELECT id, attempts FROM {table} WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
+            if row:
+                conn.execute(f"UPDATE {table} SET status = 'working', attempts = attempts + 1 WHERE id = ?", (row[0],))
+                found = (kind, row[0], row[1] + 1)
+                break
+        conn.execute("COMMIT")
+    return found
+
+
+def resume_video_work(db_path: str = DB_PATH) -> int:
+    """Put back what was being worked on when the app stopped. Returns how many things."""
+    with sqlite3.connect(db_path) as conn:
+        count = sum(conn.execute(f"UPDATE {table} SET status = 'queued' WHERE status = 'working'").rowcount
+                    for table in ("video_projects", "video_clips"))
         conn.commit()
     return count

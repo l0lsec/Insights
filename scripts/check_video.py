@@ -1097,7 +1097,7 @@ def section_compat():
               f"{platform}: preflight disagrees with check_compat at the boundary")
 
     # duration boundaries
-    for platform, low, high in (("linkedin", 3, 1800), ("instagram", 3, 900), ("twitter", None, 140),
+    for platform, low, high in (("linkedin", 3, 1800), ("instagram", 3, 900), ("twitter", None, 1200),
                                 ("threads", None, 300), ("facebook", None, 1200)):
         check(only(platform, duration_seconds=high) == [], f"{platform}: {high}s should be accepted")
         over = only(platform, duration_seconds=high + 1)

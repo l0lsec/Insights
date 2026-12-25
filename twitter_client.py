@@ -7,6 +7,7 @@ import hashlib
 import base64
 import logging
 import secrets
+import tempfile
 import time
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
@@ -453,11 +454,16 @@ class TwitterClient:
         """
         auth = {"Authorization": f"Bearer {access_token}"}
         limits = video_media.PLATFORM_LIMITS["twitter"]
-        with video_media.downloaded(video_url, max_bytes=limits["max_bytes"]) as (path, size):
+        with video_media.downloaded(video_url, max_bytes=limits["max_bytes"]) as (path, size), \
+                tempfile.TemporaryDirectory(prefix="insights_x_") as folder:
+            import video_render  # here, because it brings the drawing tools with it
+            smaller = video_render.for_x(path, folder)
+            mime = _video_mime(video_url) if smaller == path else "video/mp4"
+            path, size = smaller, os.path.getsize(smaller)
             init = requests.post(
                 f"{TWITTER_MEDIA_UPLOAD_URL}/initialize",
                 json={
-                    "media_type": _video_mime(video_url),
+                    "media_type": mime,
                     "total_bytes": size,
                     "media_category": "tweet_video",
                 },

@@ -27,6 +27,7 @@ import either. insights_web hands over the fetcher and the picture store.
 from __future__ import annotations
 
 import base64
+import contextlib
 import importlib.util
 import io
 import json
@@ -531,8 +532,9 @@ with open(os.path.join(HERE, "static", "graphic-fit.js"), encoding="utf-8") as _
     FIT_SCRIPT = _handle.read()
 
 
-def draw(spec: dict, brand: dict | None) -> list:
-    """The finished pictures of a checked spec, one JPEG a slide. Raises GraphicError.
+@contextlib.contextmanager
+def blank_page(width: int, height: int):
+    """An empty page in the drawing browser. Raises GraphicError.
 
     One browser at a time, started for the job and closed after it: it takes about
     a second, and nothing is left running. It has no network at all.
@@ -540,8 +542,6 @@ def draw(spec: dict, brand: dict | None) -> list:
     if not installed():
         raise GraphicError("Drawing pictures needs Playwright. Install it with: pip install playwright")
     from playwright.sync_api import Error, sync_playwright
-    page_source = document(spec, brand, embed_photo=True)
-    _name, width, height = SIZES[spec["size"]]
     with _drawing:
         try:
             with sync_playwright() as playwright:
@@ -551,14 +551,7 @@ def draw(spec: dict, brand: dict | None) -> list:
                     context.set_default_timeout(DRAW_TIMEOUT_MS)
                     page = context.new_page()
                     page.route("**/*", lambda route: route.abort())
-                    page.set_content(page_source, wait_until="load")
-                    fitted = page.evaluate(f"async () => {{ await document.fonts.ready; {FIT_SCRIPT}\nreturn fitGraphic(document); }}")
-                    for number, slide in enumerate(fitted, start=1):
-                        if not slide["fits"]:
-                            where = f"on slide {number} " if len(fitted) > 1 else ""
-                            raise GraphicError(f"The text {where}does not fit the picture. Shorten it.")
-                    boxes = page.locator(".stage")
-                    return [boxes.nth(n).screenshot(type="jpeg", quality=JPEG_QUALITY) for n in range(len(fitted))]
+                    yield page
                 finally:
                     browser.close()
         except Error as exc:
@@ -567,6 +560,20 @@ def draw(spec: dict, brand: dict | None) -> list:
                 raise GraphicError("The browser that draws pictures is not installed. Run: "
                                    "python -m playwright install --only-shell chromium") from exc
             raise GraphicError("The picture could not be drawn. Try again.") from exc
+
+
+def draw(spec: dict, brand: dict | None) -> list:
+    """The finished pictures of a checked spec, one JPEG a slide. Raises GraphicError."""
+    _name, width, height = SIZES[spec["size"]]
+    with blank_page(width, height) as page:
+        page.set_content(document(spec, brand, embed_photo=True), wait_until="load")
+        fitted = page.evaluate(f"async () => {{ await document.fonts.ready; {FIT_SCRIPT}\nreturn fitGraphic(document); }}")
+        for number, slide in enumerate(fitted, start=1):
+            if not slide["fits"]:
+                where = f"on slide {number} " if len(fitted) > 1 else ""
+                raise GraphicError(f"The text {where}does not fit the picture. Shorten it.")
+        boxes = page.locator(".stage")
+        return [boxes.nth(n).screenshot(type="jpeg", quality=JPEG_QUALITY) for n in range(len(fitted))]
 
 
 def publish_ready(spec: dict, brand: dict | None) -> list:

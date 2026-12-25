@@ -51,7 +51,7 @@ USER_AGENT = "InsightsBot/1.0 (+https://insights.local)"
 # moved between API versions, so the platform, not this table, has the last word.
 PLATFORM_LIMITS = {
     "linkedin": {"max_bytes": 500 * MB, "min_seconds": 3, "max_seconds": 30 * 60},
-    "twitter": {"max_bytes": MAX_DOWNLOAD_BYTES, "min_seconds": None, "max_seconds": 140},
+    "twitter": {"max_bytes": MAX_DOWNLOAD_BYTES, "min_seconds": None, "max_seconds": 20 * 60},
     "threads": {"max_bytes": 1 * GB, "min_seconds": None, "max_seconds": 5 * 60},
     "facebook": {"max_bytes": 1 * GB, "min_seconds": None, "max_seconds": 20 * 60},
     "instagram": {"max_bytes": 300 * MB, "min_seconds": 3, "max_seconds": 15 * 60},

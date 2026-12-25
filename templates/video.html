@@ -1,0 +1,660 @@
+{% extends "base.html" %}
+{% set many = project.job == 'clips' %}
+{% block title %}{{ project.name }} | Insights{% endblock %}
+{% block header %}{{ project.name }}{% endblock %}
+{% block subtitle %}<p class="page-subtitle">{% if project.status != 'ready' %}{{ {'clips': 'Making clips', 'captions': 'Adding captions', 'resize': 'Changing the shape'}[project.job] }}{% elif many %}Pick the clips you want, fix what needs fixing, then have them made.{% elif project.job == 'captions' %}Check the words, choose a look, then have the video made.{% else %}Choose a shape, then have the video made.{% endif %}</p>{% endblock %}
+{% block page_actions %}<a class="btn btn-outline-secondary" href="{{ url_for('videos_page') }}">All videos</a>{% endblock %}
+
+{# One video. While it is worked on, the steps; then its clips. The preview is the
+   small copy with the captions drawn over it by static/caption-draw.js, the script
+   that draws them in the finished file. Once a clip is made, the file itself plays. #}
+
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='captions.css') }}">
+<style>
+    .studio-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.25rem; min-width: 0; }
+    .studio-card h2 { font-size: 1rem; margin: 0 0 .5rem; }
+    .studio-steps { list-style: none; padding: 0; margin: 0 0 1rem; }
+    .studio-steps li { display: flex; gap: .65rem; align-items: center; padding: .35rem 0; color: var(--muted); }
+    .studio-steps li[data-state=now] { color: var(--text); font-weight: 600; }
+    .studio-steps li[data-state=done] { color: var(--ok); }
+    .studio-steps li::before { content: "\25CB"; width: 1.25rem; text-align: center; }
+    .studio-steps li[data-state=now]::before { content: "\25CF"; color: var(--brand-500); }
+    .studio-steps li[data-state=done]::before { content: "\2713"; }
+    .studio { display: grid; grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+    .studio.has-many { grid-template-columns: minmax(0, 17rem) minmax(0, 20rem) minmax(0, 1fr); }
+    .studio-clip { border: 2px solid var(--line); border-radius: var(--radius); padding: .7rem; }
+    .studio-clip + .studio-clip { margin-top: .6rem; }
+    .studio-clip.is-open { border-color: var(--brand-500); background: var(--brand-50); }
+    .studio-clip > button { display: block; width: 100%; border: 0; background: none; color: inherit; text-align: left; padding: 0; }
+    .studio-clip strong { display: block; line-height: 1.3; overflow-wrap: anywhere; }
+    .studio-clip small { display: block; color: var(--muted); line-height: 1.35; margin-top: .25rem; }
+    .studio-clip small.is-wrong { color: var(--danger); }
+    .studio-clip small.is-made { color: var(--ok); font-weight: 600; }
+    .studio-clip .form-check { margin: .5rem 0 0; }
+    .studio-stage { position: relative; overflow: hidden; margin: 0 auto; background: var(--ink-900); border-radius: var(--radius); }
+    .studio-stage canvas, .studio-stage video { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .studio-stage canvas { filter: blur(calc(40px * var(--unit, .3))) brightness(.85); transform: scale(1.12); }
+    #finished { display: block; margin: 0 auto; border-radius: var(--radius); background: var(--ink-900); max-width: 100%; max-height: 62vh; }
+    [hidden] { display: none !important; }
+    .studio-play { display: flex; gap: .75rem; align-items: center; margin-top: .75rem; }
+    .studio-play input { flex: 1 1 auto; min-width: 0; }
+    .studio-play .btn { flex: none; min-width: 5rem; }
+    .studio-play output { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .85rem; flex: none; }
+    .studio-panel > section + section { margin-top: 1.5rem; }
+    .studio-words { max-height: 16rem; overflow-y: auto; line-height: 1.9; border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem .6rem; position: relative; }
+    .studio-word { border: 0; background: none; color: var(--text); padding: .1rem .12rem; border-radius: 5px; }
+    .studio-word:hover { background: var(--brand-100); }
+    .studio-word.is-out { color: var(--muted); }
+    .studio-word.is-unsure { text-decoration: underline dotted var(--warn); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+    .studio-word.is-hidden { text-decoration: line-through; color: var(--muted); }
+    .studio-word.is-said { background: var(--brand-100); }
+    .studio-word[aria-pressed=true] { background: var(--brand-500); color: var(--surface); text-decoration: none; }
+    .studio-fix { background: var(--canvas); border-radius: var(--radius); padding: .75rem; margin-top: .6rem; }
+    .studio-pills { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .studio-pills .btn[aria-pressed=true] { background: var(--brand-100); border-color: var(--brand-500); color: var(--brand-700); }
+    .studio-pills + .studio-pills, .studio-crop { margin-top: .6rem; }
+    .studio-swatch { display: inline-block; width: 1.1rem; height: 1.1rem; border-radius: 50%; border: 1px solid var(--line-strong); vertical-align: -3px; }
+    .studio-lines { max-height: 20rem; overflow-y: auto; margin-top: .5rem; }
+    .studio-lines button { display: block; width: 100%; border: 0; border-radius: 6px; background: none; color: var(--text); text-align: left; padding: .5rem; min-height: var(--target-min); font-size: .9rem; }
+    .studio-lines button:hover { background: var(--brand-100); }
+    .studio-lines small { color: var(--muted); margin-right: .35rem; }
+    .studio-bar { position: sticky; bottom: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin-top: 1.25rem; box-shadow: var(--shadow-md); }
+    .studio-bar .progress { flex: 1 1 12rem; height: .7rem; }
+    @media (max-width: 1199px) { .studio.has-many { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); } .studio.has-many > :first-child { grid-column: 1 / -1; } .studio.has-many #clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .6rem; } .studio-clip + .studio-clip { margin-top: 0; } }
+    @media (max-width: 767px) { .studio, .studio.has-many { grid-template-columns: minmax(0, 1fr); } .studio-bar { padding: .75rem 1rem; gap: .35rem 1rem; font-size: .9rem; } }
+</style>
+
+{% if project.status != 'ready' %}
+<div class="studio-card" style="max-width: 40rem">
+    <ol class="studio-steps" id="steps">
+        {% for key, name in steps %}<li data-step="{{ key }}">{{ name }}</li>{% endfor %}
+    </ol>
+    <div id="going"{% if project.status == 'failed' %} hidden{% endif %}>
+        <div class="progress" id="progress" role="progressbar" aria-label="{{ project.name }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="height: .7rem"><div class="progress-bar"></div></div>
+        <p class="text-muted mt-2 mb-0" id="standing" role="status">Starting</p>
+        <p class="text-muted mb-0">You can leave this page. It keeps going, and the video waits for you under Videos.</p>
+    </div>
+    <div id="stopped"{% if project.status != 'failed' %} hidden{% endif %}>
+        <p class="text-danger" id="why" role="alert">{{ project.error or '' }}</p>
+        <div class="studio-pills">
+            <button type="button" class="btn btn-primary" data-again>Try again</button>
+            {% if project.job != 'resize' %}<button type="button" class="btn btn-outline-secondary" data-again="resize">Change its shape instead</button>{% endif %}
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="studio{% if many %} has-many{% endif %}">
+    {% if many %}
+    <div class="studio-card">
+        <h2 id="clips-title">Clips</h2>
+        <p class="text-danger" id="no-moments" role="status" hidden></p>
+        <div id="clips" role="group" aria-labelledby="clips-title"></div>
+        <button type="button" class="btn btn-outline-secondary w-100 mt-3" id="more-btn">Find more moments</button>
+        <details class="mt-3">
+            <summary>Pick a moment yourself</summary>
+            <p class="form-text mb-0">Choose the sentence it starts with. You can change where it ends afterwards.</p>
+            <div class="studio-lines" id="lines"></div>
+        </details>
+    </div>
+    {% endif %}
+    <div class="studio-card" id="watch">
+        <div id="live">
+            <div class="studio-stage" id="stage">
+                <canvas id="behind" aria-hidden="true"></canvas>
+                <video id="film" src="{{ url_for('video_file', project_id=project.id, name='preview.mp4') }}" playsinline preload="auto" tabindex="-1" aria-label="Preview"></video>
+                <div class="caption-strip" id="strip" aria-hidden="true"></div>
+            </div>
+            <div class="studio-play">
+                <button type="button" class="btn btn-outline-primary" id="play-btn">Play</button>
+                <input type="range" class="form-range" id="scrub" min="0" max="1000" value="0" aria-label="Where in the clip">
+                <output id="clock" for="scrub">0:00</output>
+            </div>
+        </div>
+        <div id="made" hidden>
+            <video id="finished" controls playsinline preload="metadata" aria-label="The finished video"></video>
+            <p class="mt-2 mb-0"><a class="btn btn-outline-secondary" id="download" href="#">Download</a> <span class="form-text">This is the finished file. Change anything to go back to editing.</span></p>
+        </div>
+    </div>
+    <div class="studio-card studio-panel" id="panel">
+        {% if words %}
+        <section aria-labelledby="words-title">
+            <h2 id="words-title">Words</h2>
+            <div class="studio-words" id="words" role="group" aria-labelledby="words-title"></div>
+            <form class="studio-fix" id="fix" hidden>
+                <label class="form-label small mb-1" for="fix-text" id="fix-label">Shown as</label>
+                <div class="studio-pills">
+                    <input type="text" class="form-control" id="fix-text" maxlength="40" autocomplete="off" style="flex: 1 1 9rem; width: auto">
+                    <button type="submit" class="btn btn-outline-primary">Save</button>
+                    <button type="button" class="btn btn-outline-secondary" id="fix-all" hidden>Change all</button>
+                </div>
+                <div class="form-text">Leave it empty to hide the word.</div>
+                {% if many %}
+                <div class="studio-pills mt-2">
+                    <button type="button" class="btn btn-outline-secondary" id="start-here">Start the clip here</button>
+                    <button type="button" class="btn btn-outline-secondary" id="end-here">End the clip here</button>
+                </div>
+                {% endif %}
+            </form>
+            <div class="form-text" id="words-note">Click a word to fix it{% if many %} or to cut the clip there. Gray words are outside the clip{% endif %}. <span id="unsure-note" hidden>Dotted words may have been misheard.</span></div>
+        </section>
+        {% endif %}
+        <section aria-labelledby="look-title">
+            <h2 id="look-title">Shape</h2>
+            <div class="studio-pills" data-look="shape" role="group" aria-labelledby="look-title">
+                {% for key, (name, w, h, use) in shapes.items() %}<button type="button" class="btn btn-outline-secondary" data-value="{{ key }}" title="{{ use }}" aria-pressed="false">{{ name }}</button>{% endfor %}
+            </div>
+            <div class="studio-pills" data-look="fit" id="fit" role="group" aria-label="How the video fits the shape">
+                {% for key, name in fits.items() %}<button type="button" class="btn btn-outline-secondary" data-value="{{ key }}" aria-pressed="false">{{ name }}</button>{% endfor %}
+            </div>
+            <div class="studio-crop" id="crop-box" hidden>
+                <label class="form-label small mb-0" for="crop" id="crop-label">Which part to show</label>
+                <input type="range" class="form-range" id="crop" min="0" max="100" value="50">
+            </div>
+        </section>
+        <section aria-labelledby="captions-title">
+            <h2 id="captions-title">Captions</h2>
+            {% if words %}
+            <div class="studio-pills" data-look="style" role="group" aria-labelledby="captions-title">
+                {% for key, name in styles.items() %}<button type="button" class="btn btn-outline-secondary" data-value="{{ key }}" aria-pressed="false">{{ name }}</button>{% endfor %}
+            </div>
+            <div class="studio-pills" data-look="place" id="place" role="group" aria-label="Where the captions go">
+                {% for key, (name, _t, _o) in places.items() %}<button type="button" class="btn btn-outline-secondary" data-value="{{ key }}" aria-pressed="false">{{ name }}</button>{% endfor %}
+            </div>
+            {% if colors|length > 1 %}
+            <div class="studio-pills" data-look="accent" id="accent" role="group" aria-label="Highlight color">
+                {% for color in colors %}<button type="button" class="btn btn-icon btn-outline-secondary" data-value="{{ loop.index0 }}" aria-pressed="false" aria-label="Highlight in {{ color }}"><span class="studio-swatch" style="background: {{ color }}"></span></button>{% endfor %}
+            </div>
+            {% endif %}
+            {% if not brand %}<div class="form-text">The highlight is a plain color. <a href="{{ url_for('brand_page') }}">Set up your brand</a> to use yours.</div>{% endif %}
+            {% else %}
+            <button type="button" class="btn btn-outline-secondary" data-again="captions">Add captions too</button>
+            <div class="form-text">Insights listens to the video first, which takes a minute or two.</div>
+            {% endif %}
+        </section>
+        <section>
+            <h2><label for="post">Text to post with it</label></h2>
+            <textarea class="form-control" id="post" rows="4" maxlength="1000" aria-describedby="post-note"></textarea>
+            <div class="form-text" id="post-note"></div>
+        </section>
+    </div>
+</div>
+<div class="studio-card studio-bar">
+    <button type="button" class="btn btn-primary btn-lg" id="main-btn" disabled aria-describedby="main-note">{{ 'Make clips' if many else 'Make the video' }}</button>
+    <span class="text-muted" id="main-note" role="status"></span>
+    <div class="progress" id="progress" role="progressbar" aria-label="Making" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div class="progress-bar"></div></div>
+</div>
+<script src="{{ url_for('static', filename='caption-draw.js') }}"></script>
+{% endif %}
+
+<script>
+const ID = {{ project.id }}, MANY = {{ many|tojson }};
+let state = {{ state|tojson }};
+
+async function videoPost(url, data = {}) {
+    const res = await fetch(url, { method: 'POST', body: JSON.stringify(data), headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+    const answer = await res.json().catch(() => ({}));
+    if (res.ok && !answer.error) return answer;
+    throw Object.assign(new Error(answer.error || `Request failed (${res.status})`), answer.error ? { userMessage: answer.error } : { status: res.status });
+}
+const time = seconds => `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.floor(Math.max(0, seconds) % 60)).padStart(2, '0')}`;
+const fill = (bar, share) => { bar.setAttribute('aria-valuenow', Math.round(share * 100)); bar.firstElementChild.style.width = `${share * 100}%`; };
+
+document.querySelectorAll('[data-again]').forEach(button => button.addEventListener('click', () => {
+    Insights.busy(button, videoPost(`/videos/${ID}/retry`, button.dataset.again ? { job: button.dataset.again } : {}), { label: 'Starting…' })
+        .then(answer => { window.location.href = answer.redirect; })
+        .catch(error => Insights.toast(Insights.explain(error, 'It did not start.'), 'error'));
+}));
+</script>
+
+{% if project.status != 'ready' %}
+<script>
+function showSteps() {
+    const items = Array.from(document.querySelectorAll('#steps li'));
+    const now = Math.max(0, items.findIndex(li => li.dataset.step === state.step));
+    items.forEach((li, n) => { li.dataset.state = n < now ? 'done' : n === now && state.status !== 'queued' ? 'now' : ''; });
+    document.getElementById('going').hidden = state.status === 'failed';
+    document.getElementById('stopped').hidden = state.status !== 'failed';
+    if (state.status === 'failed') document.getElementById('why').textContent = state.error;
+    const picking = state.step === 'pick';
+    document.getElementById('standing').textContent = state.status === 'queued' ? 'Waiting for another video to finish.'
+        : picking ? 'Reading what was said. This takes about half a minute.' : `${Math.round(state.progress * 100)}%`;
+    fill(document.getElementById('progress'), picking ? 1 : state.progress);
+}
+async function follow() {
+    showSteps();
+    if (state.status === 'failed') return;
+    await new Promise(done => setTimeout(done, 1500));
+    const res = await fetch(`/videos/${ID}/state`).catch(() => null);
+    if (res && res.status === 404) { window.location.href = '{{ url_for("videos_page") }}'; return; }
+    if (res && res.ok) state = await res.json();
+    if (state.status === 'ready') { window.location.reload(); return; }
+    follow();
+}
+follow();
+</script>
+{% else %}
+<script>
+const WORDS = {{ words|tojson }}, LINES = {{ lines|tojson }}, LIMIT = {{ limit }}, STRIP = {{ strip }}, GOING = {{ going|tojson }};
+const VIVID = {{ vivid|tojson }};
+const el = id => document.getElementById(id);
+
+// ── What the page works out for itself ──
+
+// The words on the screen `t` seconds into a clip, and which one is being said.
+function captionAt(groups, t) {
+    const group = groups.find(g => t >= g.from && t < g.to);
+    if (!group) return [[], -1];
+    let lit = -1;
+    group.times.forEach((at, i) => { if (t >= at) lit = i; });
+    return [group.words, lit];
+}
+
+// Whether the video has edges left over in this frame, and in which direction a crop can move.
+function spare(source, frame) {
+    const gap = source[0] / source[1] - frame[0] / frame[1];
+    return Math.abs(gap) < .01 ? '' : gap > 0 ? 'across' : 'down';
+}
+
+// The one next step: {label, note, act, share}. `act` is 'make', 'add', 'open' or null when there is nothing to press.
+function nextStep(clips, many, going) {
+    const kept = clips.filter(clip => clip.keep || !many), n = kept.length;
+    const s = count => count === 1 ? '' : 's';
+    if (!clips.length) return { label: 'Make clips', note: 'Find a moment first.', act: null };
+    if (!n) return { label: 'Make clips', note: 'Tick at least one clip.', act: null };
+    const making = kept.filter(clip => ['queued', 'working'].includes(clip.status));
+    if (making.length) {
+        const share = making.reduce((sum, clip) => sum + (clip.status === 'working' ? clip.progress : 0), n - making.length) / n;
+        return { label: 'Making…', note: many ? `${n - making.length} of ${n} done. You can leave this page.` : 'You can leave this page.', act: null, share };
+    }
+    const todo = kept.filter(clip => !clip.current);
+    if (todo.length) {
+        const failed = todo.filter(clip => clip.status === 'failed');
+        return { label: failed.length ? 'Try again' : many ? `Make ${todo.length} clip${s(todo.length)}` : 'Make the video',
+                 note: failed.length ? failed[0].error : todo.some(clip => clip.status === 'done') ? 'Something changed since it was made.' : 'Takes a minute or two. You can leave this page.', act: 'make' };
+    }
+    const left = kept.filter(clip => !clip.added);
+    if (!left.length) return { label: 'Open Compose', note: `${n} draft${s(n)} in Compose. Queue or post ${n === 1 ? 'it' : 'them'} there.`, act: 'open' };
+    if (!going.length) return { label: 'Add to Compose', note: 'Connect an account first, or download the video.', act: null };
+    const silent = left.filter(clip => !clip.post);
+    return { label: many ? `Add ${left.length} to Compose` : 'Add to Compose', act: 'add',
+             note: silent.length ? `${silent.length === 1 && !many ? 'It' : silent.length === 1 ? 'One' : silent.length} still need${silent.length === 1 ? 's' : ''} text to post with it.`
+                 : `As drafts for ${going.join(', ')}. Nothing is posted yet.` };
+}
+
+// ── The preview ──
+
+let openId = state.clips.length ? state.clips[0].id : null, said = -1, chosenWord = null;
+const open = () => state.clips.find(clip => clip.id === openId) || null;
+const film = el('film'), stage = el('stage'), strip = el('strip'), behind = el('behind');
+let drawn = '';
+
+function fitStage() {
+    const [w, h] = state.frame, room = el('watch').clientWidth - 40;
+    const scale = Math.min(room / w, window.innerHeight * .62 / h);
+    Object.assign(stage.style, { width: `${w * scale}px`, height: `${h * scale}px` });
+    const unit = scale * Math.min(w, h) / 1080;
+    stage.style.setProperty('--unit', unit);
+    Object.assign(strip.style, { height: `${STRIP * unit}px`, top: `${h * scale * state.caption_at - STRIP * unit / 2}px` });
+    behind.width = Math.round(w / 12); behind.height = Math.round(h / 12);
+    return unit;
+}
+
+function paint() {
+    const clip = open();
+    if (!clip || el('live').hidden) return;
+    const t = film.currentTime - clip.start, length = clip.end - clip.start;
+    const [words, lit] = state.settings.style === 'off' ? [[], -1] : captionAt(clip.groups, t);
+    const unit = parseFloat(stage.style.getPropertyValue('--unit'));
+    const key = JSON.stringify([words, lit, state.settings, state.colors, unit]);
+    if (key !== drawn) { drawCaption(strip, words, state.settings.style === 'plain' ? -1 : lit, { style: state.settings.style, colors: state.colors, unit }); drawn = key; }
+    if (!behind.hidden && film.readyState >= 2) {
+        const [sw, sh] = [film.videoWidth, film.videoHeight], scale = Math.max(behind.width / sw, behind.height / sh);
+        behind.getContext('2d').drawImage(film, (behind.width - sw * scale) / 2, (behind.height - sh * scale) / 2, sw * scale, sh * scale);
+    }
+    if (document.activeElement !== el('scrub') || !film.paused) el('scrub').value = Math.round(Math.min(1, Math.max(0, t / length)) * 1000);
+    el('scrub').setAttribute('aria-valuetext', `${time(t)} of ${time(length)}`);
+    el('clock').textContent = `${time(t)} / ${time(length)}`;
+    const now = WORDS.length ? sayingAt(film.currentTime, clip) : -1;
+    if (now !== said) {
+        const mark = (index, on) => { const word = el('words') && el('words').querySelector(`[data-word="${index}"]`); if (word) word.classList.toggle('is-said', on); return word; };
+        mark(said, false);
+        const word = mark(now, true), box = el('words');
+        if (word && !film.paused) box.scrollTop = Math.max(0, word.offsetTop - box.clientHeight / 2);
+        said = now;
+    }
+}
+function sayingAt(t, clip) {
+    let low = clip.first_word ?? 0, high = clip.last_word ?? WORDS.length - 1, found = -1;
+    while (low <= high) { const mid = (low + high) >> 1; if (WORDS[mid][1] <= t) { found = mid; low = mid + 1; } else high = mid - 1; }
+    return found >= 0 && t < WORDS[found][2] + .3 ? found : -1;
+}
+function tick() {
+    const clip = open();
+    if (clip && !film.paused && film.currentTime >= clip.end) { film.pause(); film.currentTime = clip.start; }
+    paint();
+    if (!film.paused) requestAnimationFrame(tick);
+}
+film.addEventListener('play', () => { el('play-btn').textContent = 'Pause'; tick(); });
+film.addEventListener('pause', () => { el('play-btn').textContent = 'Play'; });
+['seeked', 'loadeddata'].forEach(name => film.addEventListener(name, paint));
+film.addEventListener('error', () => Insights.toast('The preview could not be played. Reload the page.', 'error'));
+el('play-btn').addEventListener('click', () => {
+    const clip = open();
+    if (!clip) return;
+    if (!film.paused) { film.pause(); return; }
+    if (film.currentTime < clip.start - .05 || film.currentTime >= clip.end - .05) film.currentTime = clip.start;
+    film.play().catch(() => {});
+});
+el('scrub').addEventListener('input', event => { const clip = open(); if (clip) { film.currentTime = clip.start + (clip.end - clip.start) * event.target.value / 1000; } });
+window.addEventListener('resize', () => { if (state.frame) { fitStage(); drawn = ''; paint(); } });
+
+// ── Drawing the page from its state ──
+
+function clipCard(clip, number) {
+    const card = document.createElement('div'), button = document.createElement('button'), title = document.createElement('strong');
+    card.className = 'studio-clip' + (clip.id === openId ? ' is-open' : '');
+    card.dataset.clip = clip.id;
+    Object.assign(button, { type: 'button' });
+    button.setAttribute('aria-current', String(clip.id === openId));
+    title.textContent = `${number}. ${clip.title}`;
+    const line = (text, kind) => { const small = document.createElement('small'); small.textContent = text; if (kind) small.className = kind; return small; };
+    button.append(title, line(`${Math.round(clip.end - clip.start)} seconds, from ${time(clip.start)}`));
+    if (clip.why) button.append(line(clip.why));
+    if (clip.status === 'failed') button.append(line(clip.error, 'is-wrong'));
+    else if (clip.status === 'queued') button.append(line('Waiting its turn'));
+    else if (clip.status === 'working') button.append(line(`Making, ${Math.round(clip.progress * 100)}%`));
+    else if (clip.added) button.append(line('In Compose', 'is-made'));
+    else if (clip.current) button.append(line('Made', 'is-made'));
+    button.addEventListener('click', () => { select(clip.id); });
+    const check = document.createElement('label'), box = document.createElement('input');
+    check.className = 'form-check';
+    Object.assign(box, { type: 'checkbox', className: 'form-check-input', checked: clip.keep });
+    box.setAttribute('aria-label', `Use clip ${number}, ${clip.title}`);
+    box.addEventListener('change', () => { clip.keep = box.checked; drawBar(); save(`/videos/clips/${clip.id}`, { keep: box.checked }, 'That did not save.'); });
+    check.append(box, Object.assign(document.createElement('span'), { className: 'form-check-label', textContent: 'Use this one' }));
+    card.append(button, check);
+    return card;
+}
+
+function drawClips() {
+    if (!MANY) return;
+    const focused = document.activeElement && document.activeElement.closest('.studio-clip');
+    const again = focused && [focused.dataset.clip, document.activeElement.tagName];
+    el('clips').replaceChildren(...state.clips.map((clip, i) => clipCard(clip, i + 1)));
+    if (again) { const back = el('clips').querySelector(`[data-clip="${again[0]}"] ${again[1]}`); if (back) back.focus({ preventScroll: true }); }
+    el('no-moments').hidden = !!state.clips.length;
+    el('no-moments').textContent = state.error || 'No moments yet.';
+}
+
+function drawWords() {
+    const box = el('words'), clip = open();
+    if (!box || !clip) return;
+    const first = MANY ? Math.max(0, clip.first_word - 15) : 0, last = MANY ? Math.min(WORDS.length - 1, clip.last_word + 25) : WORDS.length - 1;
+    const pieces = [];
+    let unsure = false;
+    for (let i = first; i <= last; i++) {
+        const [text, , , sure] = WORDS[i], button = document.createElement('button');
+        const out = MANY && (i < clip.first_word || i > clip.last_word), doubt = !out && sure < .1 && text.length > 3;
+        unsure = unsure || doubt;
+        Object.assign(button, { type: 'button', textContent: text || '(hidden)', className: 'studio-word' + (out ? ' is-out' : '') + (doubt ? ' is-unsure' : '') + (text ? '' : ' is-hidden') });
+        button.dataset.word = i;
+        button.setAttribute('aria-pressed', String(i === chosenWord));
+        pieces.push(button, ' ');
+    }
+    const at = box.scrollTop;
+    box.replaceChildren(...pieces);
+    box.scrollTop = at;
+    said = -1;
+    el('unsure-note').hidden = !unsure;
+}
+const bare = text => text.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+
+function pickWord(index) {
+    const clip = open(), form = el('fix');
+    chosenWord = index;
+    el('words').querySelectorAll('.studio-word').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.word) === index)));
+    form.hidden = index === null;
+    if (index === null) return;
+    const text = WORDS[index][0], same = bare(text) ? WORDS.filter(w => bare(w[0]) === bare(text)).length : 0;
+    el('fix-text').value = text;
+    el('fix-label').textContent = text ? `Show "${text}" as` : 'Show the hidden word as';
+    el('fix-all').hidden = same < 2;
+    el('fix-all').textContent = `Change all ${same}`;
+    if (MANY) {
+        el('start-here').disabled = index > clip.last_word; el('end-here').disabled = index < clip.first_word;
+        el('start-here').title = index > clip.last_word ? 'This word is after the end of the clip' : '';
+        el('end-here').title = index < clip.first_word ? 'This word is before the start of the clip' : '';
+    }
+    film.pause();
+    if (!el('live').hidden) film.currentTime = WORDS[index][1] + .01;
+}
+
+function drawLook() {
+    const clip = open(), look = state.settings, direction = spare(state.source, state.frame);
+    document.querySelectorAll('[data-look]').forEach(box => box.querySelectorAll('[data-value]').forEach(button => {
+        const now = box.dataset.look === 'accent' ? String(look.accent ?? VIVID) : look[box.dataset.look];
+        button.setAttribute('aria-pressed', String(button.dataset.value === now));
+    }));
+    el('fit').hidden = !direction;
+    const crops = !!direction && look.fit === 'crop';
+    el('crop-box').hidden = !crops;
+    el('crop-label').textContent = direction === 'across' ? 'Which part to show, left to right' : 'Which part to show, top to bottom';
+    if (clip && document.activeElement !== el('crop')) el('crop').value = Math.round(clip.crop * 100);
+    if (el('place')) el('place').hidden = look.style === 'off';
+    if (el('accent')) el('accent').hidden = ['off', 'plain'].includes(look.style);
+    behind.hidden = !direction || crops;
+    film.style.objectFit = crops ? 'cover' : 'contain';
+    film.style.objectPosition = `${clip ? clip.crop * 100 : 50}% ${clip ? clip.crop * 100 : 50}%`;
+}
+
+function drawPost() {
+    const clip = open(), box = el('post');
+    if (!clip) return;
+    if (document.activeElement !== box) box.value = clip.post || '';
+    const length = box.value.trim().length;
+    el('post-note').textContent = !length ? 'You can change it in Compose too.' : length > 280 ? `${length} characters. X takes 280.` : `${length} of 280 characters.`;
+}
+
+function drawBar() {
+    const step = nextStep(state.clips, MANY, GOING), button = el('main-btn');
+    button.textContent = step.label;
+    button.disabled = !step.act;
+    el('main-note').textContent = step.note;
+    el('main-note').classList.toggle('text-danger', step.label === 'Try again');
+    el('progress').hidden = step.share === undefined;
+    if (step.share !== undefined) fill(el('progress'), step.share);
+}
+
+let shown = '';
+function drawWatch() {
+    const clip = open();
+    ['watch', 'panel'].forEach(id => { el(id).hidden = !clip; });
+    if (!clip) return;
+    const file = clip.current ? clip.file : '';
+    el('live').hidden = !!file;
+    el('made').hidden = !file;
+    if (file !== shown) {
+        film.pause();
+        if (file) { el('finished').src = file; el('download').href = `${file}?download=1`; } else { el('finished').pause(); el('finished').removeAttribute('src'); }
+        shown = file;
+    }
+    if (!file) { fitStage(); drawn = ''; paint(); }
+}
+
+function drawAll() { drawClips(); drawWatch(); drawLook(); drawPost(); drawBar(); drawWatchSoon(); }
+function drawWatchSoon() { requestAnimationFrame(() => { if (!el('live').hidden) paint(); }); }
+
+function select(id) {
+    keepPost();
+    openId = id;
+    pickWord(null);
+    film.pause();
+    drawAll();
+    if (open()) film.currentTime = open().start;
+    drawWords();
+    if (el('words')) el('words').scrollTop = 0;
+}
+
+// ── Changes: shown when the server has them, so the page never promises what is not stored ──
+
+let turn = 0;
+function take(answer) {
+    state = answer.state;
+    Object.entries(answer.words || {}).forEach(([i, text]) => { WORDS[i][0] = text; });
+    if (!open() && state.clips.length) openId = state.clips[0].id;
+    drawAll();
+    if (answer.words) drawWords();
+    followMaking();
+    return answer;
+}
+function save(url, data, failed) {
+    const mine = ++turn;
+    return videoPost(url, data).then(answer => mine === turn || answer.words ? take(answer) : answer).catch(error => {
+        Insights.toast(Insights.explain(error, failed), 'error');
+        drawAll();
+        throw error;
+    });
+}
+const quietly = promise => promise.catch(() => {});  // the toast already said it
+
+document.querySelectorAll('[data-look]').forEach(box => box.addEventListener('click', event => {
+    const button = event.target.closest('[data-value]');
+    if (!button) return;
+    const key = box.dataset.look, value = key === 'accent' ? Number(button.dataset.value) : button.dataset.value;
+    state.settings[key] = value;
+    drawLook();  // at once; the rest follows with the answer
+    quietly(save(`/videos/${ID}/look`, { [key]: value }, 'The look did not change.'));
+}));
+el('crop').addEventListener('input', event => { const clip = open(); clip.crop = event.target.value / 100; film.style.objectPosition = `${event.target.value}% ${event.target.value}%`; });
+el('crop').addEventListener('change', event => quietly(save(`/videos/clips/${openId}`, { crop: event.target.value / 100 }, 'That did not save.')));
+
+let typing;
+function keepPost() {
+    clearTimeout(typing);
+    const clip = open(), text = el('post').value.trim();
+    if (!clip || text === (clip.post || '')) return Promise.resolve();
+    clip.post = text;
+    return save(`/videos/clips/${clip.id}`, { post: text }, 'The text did not save. It is still here, try again.');
+}
+el('post').addEventListener('input', () => { drawPost(); clearTimeout(typing); typing = setTimeout(() => quietly(keepPost()), 900); });
+el('post').addEventListener('change', () => quietly(keepPost()));
+
+if (el('words')) {
+    el('words').addEventListener('click', event => {
+        const button = event.target.closest('[data-word]');
+        if (button) { pickWord(Number(button.dataset.word)); el('fix-text').focus(); el('fix-text').select(); }
+    });
+    const correct = (button, everywhere) => {
+        const index = chosenWord, before = WORDS[index][0], text = el('fix-text').value;
+        return quietly(Insights.busy(button, save(`/videos/${ID}/word`, { index, text, everywhere }, 'The word did not change.'), { label: 'Saving…' }).then(answer => {
+            const count = Object.keys(answer.words).length;
+            pickWord(null);
+            const back = el('words').querySelector(`[data-word="${index}"]`);
+            if (back) back.focus();
+            if (count) Insights.toast(count === 1 ? 'Word changed.' : `Changed in ${count} places.`, { type: 'success',
+                undo: count === 1 ? () => quietly(save(`/videos/${ID}/word`, { index, text: before }, 'It did not change back.')) : undefined });
+        }));
+    };
+    el('fix').addEventListener('submit', event => { event.preventDefault(); correct(event.submitter || el('fix').querySelector('[type=submit]'), false); });
+    el('fix-all').addEventListener('click', event => correct(event.currentTarget, true));
+    el('fix').addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        const back = el('words').querySelector(`[data-word="${chosenWord}"]`);
+        pickWord(null);
+        if (back) back.focus();
+    });
+    if (MANY) {
+        const cut = (button, end) => {
+            const clip = open(), before = { first: clip.first_word, last: clip.last_word };
+            quietly(Insights.busy(button, save(`/videos/clips/${clip.id}`, { [end]: chosenWord }, 'The clip was not cut there.'), { label: 'Cutting…' }).then(() => {
+                pickWord(null);
+                drawWords();
+                film.currentTime = open().start;
+                Insights.toast(`The clip is now ${Math.round(open().end - open().start)} seconds.`, { type: 'success',
+                    undo: () => quietly(save(`/videos/clips/${clip.id}`, before, 'It did not change back.').then(drawWords)) });
+            }));
+        };
+        el('start-here').addEventListener('click', event => cut(event.currentTarget, 'first'));
+        el('end-here').addEventListener('click', event => cut(event.currentTarget, 'last'));
+    }
+}
+
+if (MANY) {
+    el('more-btn').addEventListener('click', event => {
+        const had = state.clips.length;
+        quietly(Insights.busy(event.currentTarget, save(`/videos/${ID}/more`, {}, 'No more moments.'), { label: 'Looking, about 20 seconds…' }).then(() => {
+            const found = state.clips.length - had;
+            if (found) { select(state.clips[had].id); Insights.toast(`Found ${found} more.`, 'success'); }
+        }));
+    });
+    el('lines').replaceChildren(...LINES.map(([first, last, start]) => {
+        const button = document.createElement('button'), at = document.createElement('small');
+        Object.assign(button, { type: 'button' });
+        at.textContent = time(start);
+        button.append(at, WORDS.slice(first, last + 1).map(word => word[0]).filter(Boolean).join(' '));
+        button.addEventListener('click', () => quietly(Insights.busy(button, save(`/videos/${ID}/clip`, { first }, 'No clip was made.'), { label: 'Adding…' })
+            .then(answer => { select(answer.clip); Insights.toast('Added as the last clip.', 'success'); el('watch').scrollIntoView({ block: 'nearest' }); })));
+        return button;
+    }));
+}
+
+el('main-btn').addEventListener('click', async event => {
+    const button = event.currentTarget, kept = state.clips.filter(clip => clip.keep || !MANY);
+    await quietly(keepPost());
+    const step = nextStep(state.clips, MANY, GOING);
+    if (step.act === 'open') { window.location.href = kept[0].added; return; }
+    if (step.act === 'make') {
+        quietly(Insights.busy(button, save(`/videos/${ID}/make`, { clips: kept.filter(clip => !clip.current).map(clip => clip.id) }, 'It did not start.'), { label: 'Starting…' }).then(drawBar));
+        return;
+    }
+    if (step.act !== 'add') return;
+    const left = kept.filter(clip => !clip.added), silent = left.find(clip => !clip.post);
+    if (silent) {
+        if (silent.id !== openId) select(silent.id);
+        Insights.fieldError(el('post'), 'Write what the post should say.', { focus: true });
+        return;
+    }
+    Insights.busy(button, async () => {
+        const warnings = new Set();
+        let card = '', done = 0;
+        for (const clip of left) {
+            el('main-note').textContent = MANY ? `Uploading ${done + 1} of ${left.length}. Keep this page open.` : 'Uploading. Keep this page open.';
+            const answer = await save(`/videos/clips/${clip.id}/compose`, {}, done ? `${done} of ${left.length} are in Compose, the next was not added.` : 'It was not added.');
+            card = card || answer.card;
+            answer.left_out.forEach(text => warnings.add(text));
+            done += 1;
+        }
+        Insights.done(`${done} draft${done === 1 ? '' : 's'} in Compose.${warnings.size ? ` Left out: ${Array.from(warnings).join(' ')}` : ''}`, { label: 'Open Compose', href: card });
+    }, { label: 'Adding…' }).catch(() => {}).then(drawBar);
+});
+
+// While clips are being made, how far they are.
+let following = false;
+async function followMaking() {
+    if (following) return;
+    following = true;
+    while (state.clips.some(clip => ['queued', 'working'].includes(clip.status))) {
+        await new Promise(done => setTimeout(done, 1200));
+        const mine = turn, res = await fetch(`/videos/${ID}/state`).catch(() => null);
+        if (!res || !res.ok || mine !== turn) continue;
+        const fresh = await res.json(), clip = open();
+        if (mine !== turn) continue;  // something was changed meanwhile, and its answer is newer
+        state = fresh;
+        if (clip && document.activeElement === el('post')) open().post = clip.post;
+        drawAll();
+        if (!state.clips.some(c => ['queued', 'working'].includes(c.status))) {
+            const failed = state.clips.filter(c => c.status === 'failed').length;
+            Insights.toast(failed ? 'Some could not be made. See why on the clip.' : MANY ? 'Your clips are made. Watch them, then add them to Compose.' : 'Your video is made. Watch it, then add it to Compose.', failed ? 'warning' : 'success');
+        }
+    }
+    following = false;
+}
+
+drawAll();
+drawWords();
+if (open()) film.currentTime = open().start;
+followMaking();
+</script>
+{% endif %}
+{% endblock %}

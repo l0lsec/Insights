@@ -626,7 +626,14 @@ let focused = null;
 const nodes = { 'approve-stage': new El('div'), 'approve-count': new El('div'), 'approve-bar': new El('div') };
 const document = { getElementById: id => nodes[id], createElement: tag => new El(tag), addEventListener: (n, fn) => { listeners[n] = fn; } };
 const press = (key, extra) => { let stopped = false; listeners.keydown({ key, target: focused && focused.name ? focused : { tagName: 'BODY' }, preventDefault: () => { stopped = true; }, ...extra }); return stopped; };
-const settle = () => new Promise(r => setTimeout(r, 15));
+const pause = ms => new Promise(r => setTimeout(r, ms));
+// Until every request has its answer, however busy the computer is.
+const settle = async () => {
+  await pause(15);
+  const open = () => typeof log === 'object' && log.order ? log.order.filter(x => x[0] === '>').length - log.order.filter(x => x[0] === '<').length : 0;
+  for (let i = 0; i < 400 && open() > 0; i++) await pause(5);
+  await pause(5);
+};
 const screen = () => nodes['approve-stage'].textContent.replace(/\s+/g, ' ');
 """
 

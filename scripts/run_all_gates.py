@@ -710,12 +710,48 @@ GRAPHICS_GATES = [
      ("docs",)),
 ]
 
+# Videos: clips, captions and shapes. One script, one gate per claim, picked by argument.
+# Four make real files with ffmpeg and read them back, and two use the headless browser.
+# On macOS with a speech engine, the first measures real speech with known word times.
+STUDIO_GATES = [
+    ("check_studio.py", "STUDIO_SPEECH_OK",
+     "words are where they are said: measured on the finished picture with real speech where this computer can make it",
+     ("speech",)),
+    ("check_studio.py", "STUDIO_CUTS_OK",
+     "no clip starts or ends inside a word, wherever it is cut",
+     ("cuts",)),
+    ("check_studio.py", "STUDIO_PICK_OK",
+     "moments are 15 to 60 seconds, never overlap, and their texts say only what is said in them",
+     ("pick",)),
+    ("check_studio.py", "STUDIO_RENDER_OK",
+     "every shape from sideways, HDR, uneven, silent and odd sized video is a file all five platforms take, in step with its sound",
+     ("render",)),
+    ("check_studio.py", "STUDIO_CAPTIONS_OK",
+     "captions fit, are readable on any brand color, keep clear of Instagram's buttons and light up within half a frame",
+     ("captions",)),
+    ("check_studio.py", "STUDIO_RESUME_OK",
+     "a restart, a crash or a kill costs at most one step, and nothing is done twice",
+     ("resume",)),
+    ("check_studio.py", "STUDIO_SAFE_OK",
+     "hostile files and names reach nothing, the disk is never filled, and library originals are only read",
+     ("safe",)),
+    ("check_studio.py", "STUDIO_COMPOSE_OK",
+     "a finished clip is one draft on its brand's accounts, never queued, and X gets a copy in its documented size",
+     ("compose",)),
+    ("check_studio.py", "STUDIO_PAGE_OK",
+     "the Videos pages work from an uploaded file to drafts in Compose, driven in a real browser",
+     ("page",)),
+    ("check_studio.py", "STUDIO_DOCS_OK",
+     "every studio section is registered here, the README covers it, and no real business is named",
+     ("docs",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
              + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES
-             + RESULTS_GATES + MONTH_PLAN_GATES + GRAPHICS_GATES)
+             + RESULTS_GATES + MONTH_PLAN_GATES + GRAPHICS_GATES + STUDIO_GATES)
 
 
 def _unpack(entry):

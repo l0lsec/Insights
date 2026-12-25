@@ -1,0 +1,309 @@
+{% extends "base.html" %}
+{% from "partials/write_as.html" import write_as_options %}
+{% block title %}Videos | Insights{% endblock %}
+{% block header %}Videos{% endblock %}
+{% block subtitle %}<p class="page-subtitle">Turn a long video into short clips, add captions, or change its shape.</p>{% endblock %}
+
+{# Bring a video in, then every video brought in so far. The work happens in the
+   background (video_studio.py), and each video has its own page (video.html). #}
+
+{% block content %}
+<style>
+    .videos-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.25rem; }
+    .videos-card + .videos-card, .videos-list { margin-top: 1.5rem; }
+    .videos-card h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+    .videos-card fieldset + fieldset, .videos-card .videos-field { margin-top: 1.25rem; }
+    .videos-card legend { font-size: 1rem; font-weight: 600; margin-bottom: .5rem; }
+    .videos-jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .75rem; }
+    .videos-job { display: flex; gap: .65rem; align-items: flex-start; border: 2px solid var(--line); border-radius: var(--radius); padding: .85rem; cursor: pointer; }
+    .videos-job:has(input:checked) { border-color: var(--brand-500); background: var(--brand-50); }
+    .videos-job:has(input:focus-visible) { outline: 2px solid var(--brand-500); outline-offset: 2px; }
+    .videos-job strong { display: block; }
+    .videos-job small { color: var(--muted); }
+    .videos-from { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+    .videos-chosen { display: flex; gap: .75rem; align-items: center; padding: .75rem; border-radius: var(--radius); background: var(--canvas); margin-top: .75rem; overflow-wrap: anywhere; }
+    .videos-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: .6rem; max-height: 24rem; overflow-y: auto; margin-top: .5rem; }
+    .videos-file { display: flex; flex-direction: column; border: 2px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: .4rem; font-size: .8rem; line-height: 1.3; text-align: left; overflow-wrap: anywhere; }
+    .videos-file[aria-pressed=true] { border-color: var(--brand-500); background: var(--brand-50); }
+    .videos-file img, .videos-none { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 6px; background: var(--canvas); margin-bottom: .35rem; display: block; }
+    .videos-file small { color: var(--muted); margin-top: auto; }
+    .videos-end { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin-top: 1.25rem; }
+    .videos-end .progress { flex: 1 1 14rem; height: .7rem; }
+    .videos-row { display: flex; gap: 1rem; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: .75rem; }
+    .videos-row + .videos-row { margin-top: .75rem; }
+    .videos-row img, .videos-row .videos-none { width: 4.5rem; height: 4.5rem; flex: none; object-fit: cover; border-radius: var(--radius); margin: 0; }
+    .videos-row h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+    .videos-row p { margin: .15rem 0 0; color: var(--muted); font-size: .9rem; }
+    .videos-row p.is-wrong { color: var(--danger); }
+    .videos-row > div:nth-child(2) { flex: 1 1 auto; min-width: 0; }
+    .videos-row .btn { flex: none; }
+    @media (max-width: 575px) { .videos-row { flex-wrap: wrap; } .videos-row > div:nth-child(2) { flex-basis: calc(100% - 6rem); } }
+</style>
+
+{% if problem %}
+<div class="videos-card" id="cannot">
+    <h2>Videos cannot be made on this computer yet</h2>
+    <p class="mb-0">{{ problem }}</p>
+</div>
+{% else %}
+<form class="videos-card" id="new-video">
+    <fieldset>
+        <legend>What do you want to do?</legend>
+        <div class="videos-jobs">
+            {% set about = {'clips': 'The best 15 to 60 second moments, with captions.', 'captions': 'Words that light up as they are said. Up to 15 minutes.', 'resize': 'Vertical, square, portrait or wide. Up to 15 minutes.'} %}
+            {% for key, name in jobs.items() %}
+            <label class="videos-job">
+                <input class="form-check-input" type="radio" name="job" value="{{ key }}"{% if loop.first %} checked{% endif %}>
+                <span><strong>{{ name }}</strong><small>{{ about[key] }}</small></span>
+            </label>
+            {% endfor %}
+        </div>
+        {% if not engine %}<div class="form-text text-danger" id="no-engine">Clips and captions need a speech program, and there is none here. Install <code>mlx-whisper</code> (Apple Silicon) or <code>faster-whisper</code>, then restart Insights. Changing a shape works without it.</div>{% endif %}
+    </fieldset>
+
+    <fieldset>
+        <legend>Which video?</legend>
+        <div class="videos-from">
+            <label class="btn btn-outline-primary" for="file">Choose a file</label>
+            <input type="file" class="visually-hidden" id="file" accept="video/*,.mov,.mp4,.m4v,.mkv,.avi,.webm" aria-describedby="chosen">
+            {% if library %}<button type="button" class="btn btn-outline-secondary" id="library-btn" aria-expanded="false" aria-controls="library">From my library</button>{% endif %}
+            <span class="form-text m-0">Use videos you have the rights to. Up to {{ most_gb }} GB.</span>
+        </div>
+        {% if library %}
+        <div id="library" hidden>
+            <label class="form-label small mt-3 mb-1" for="library-q">Search your Content Library</label>
+            <input type="search" class="form-control" id="library-q" placeholder="A folder, a place, a year">
+            <div class="videos-files" id="library-files" role="group" aria-label="Videos in your library"></div>
+            <div class="form-text" id="library-note" role="status"></div>
+        </div>
+        {% endif %}
+        <div class="videos-chosen" id="chosen" role="status" hidden></div>
+    </fieldset>
+
+    {% set who = brand_state() %}
+    {% if who.brands %}
+    <div class="videos-field" style="max-width: 22rem">
+        <label class="form-label" for="brand">Whose video is it?</label>
+        <select class="form-select" id="brand" aria-describedby="brand-note">{{ write_as_options(who, selected=brand_id or 0) }}</select>
+        <div class="form-text" id="brand-note">Sets the caption colors, the voice of the posts and the accounts they are for.</div>
+    </div>
+    {% endif %}
+
+    <div class="videos-end">
+        <button type="submit" class="btn btn-primary btn-lg" id="start-btn" disabled aria-describedby="start-note">Start</button>
+        <span class="text-muted" id="start-note" role="status">Pick a video first.</span>
+        <div class="progress" id="sending" role="progressbar" aria-label="Upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div class="progress-bar"></div></div>
+    </div>
+</form>
+{% endif %}
+
+<section class="videos-list" aria-labelledby="yours">
+    <h2 class="h5" id="yours">Your videos</h2>
+    <p class="text-muted" id="no-videos"{% if projects %} hidden{% endif %}>None yet. The first one shows up here, and you can come back to it any time.</p>
+    {% for p in projects %}
+    {% set busy = p.status in ('queued', 'working') %}
+    <article class="videos-row" id="video-{{ p.id }}" data-id="{{ p.id }}" data-name="{{ p.name }}"{% if busy or p.making %} data-busy{% endif %}>
+        {% if p.poster %}<img src="{{ url_for('video_file', project_id=p.id, name='poster.jpg') }}" alt="" loading="lazy">{% else %}<div class="videos-none" aria-hidden="true"></div>{% endif %}
+        <div>
+            <h3><a href="{{ url_for('video_page', project_id=p.id) }}">{{ p.name }}</a></h3>
+            <p{% if p.status == 'failed' %} class="is-wrong"{% endif %} data-stand>
+                {%- if p.status == 'failed' %}{{ p.error }}
+                {%- elif p.status == 'queued' %}Waiting its turn
+                {%- elif p.status == 'working' %}{{ steps.get(p.step, 'Starting') }}, {{ (p.progress * 100)|round|int }}%
+                {%- elif p.making %}Making {{ p.making }} clip{{ '' if p.making == 1 else 's' }}
+                {%- elif p.added %}{{ p.added }} in Compose
+                {%- elif p.made %}{{ p.made }} ready to use
+                {%- elif p.job == 'clips' %}{{ p.clips }} moment{{ '' if p.clips == 1 else 's' }} to look at
+                {%- else %}Ready to look at
+                {%- endif -%}
+            </p>
+            <p>{% if p.duration %}{{ (p.duration // 60)|int }}:{{ '%02d'|format((p.duration % 60)|int) }} long, {% endif %}{% if p.mb >= 1024 %}{{ '%.1f'|format(p.mb / 1024) }} GB{% else %}{{ p.mb|round|int }} MB{% endif %} on this computer{% if p.library_file_id %}, original stays in your library{% endif %}</p>
+        </div>
+        <a class="btn btn-outline-primary" href="{{ url_for('video_page', project_id=p.id) }}">Open</a>
+        <button type="button" class="btn btn-danger-quiet" data-delete aria-label="Delete {{ p.name }}">Delete</button>
+    </article>
+    {% endfor %}
+</section>
+
+<script>
+const PICKED = {{ picked|tojson }}, LISTENS = {{ (engine is not none)|tojson }}, MOST_GB = {{ most_gb }};
+// What is chosen so far: a File to upload, or a library video {id, name, mb, here}.
+let chosen = PICKED;
+
+const size = mb => mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.max(1, Math.round(mb))} MB`;
+
+// Why Start cannot be pressed yet, or ''.
+function startProblem(what, job, listens) {
+    if (!listens && job !== 'resize') return 'Clips and captions need a speech program. See the note above.';
+    if (!what) return 'Pick a video first.';
+    if (what instanceof File && what.size > MOST_GB * 1024 ** 3) return `That file is ${size(what.size / 1024 ** 2)}. The most is ${MOST_GB} GB.`;
+    if (what instanceof File && !what.size) return 'That file is empty.';
+    return '';
+}
+
+function chosenText(what) {
+    if (!what) return '';
+    if (what instanceof File) return `${what.name}, ${size(what.size / 1024 ** 2)}`;
+    return `${what.name}, ${size(what.mb)}` + (what.here ? '' : `. It is still in the cloud, so ${size(what.mb)} will be downloaded to this computer first.`);
+}
+
+const form = document.getElementById('new-video');
+if (form) {
+    const button = document.getElementById('start-btn'), note = document.getElementById('start-note'), box = document.getElementById('chosen');
+    const job = () => form.querySelector('[name=job]:checked').value;
+    const show = () => {
+        const problem = startProblem(chosen, job(), LISTENS);
+        button.disabled = !!problem;
+        note.textContent = problem || (job() === 'resize' ? 'Takes about a minute.' : 'Takes a few minutes for a long video. You can leave the page.');
+        box.hidden = !chosen;
+        box.textContent = chosenText(chosen);
+        document.querySelectorAll('.videos-file').forEach(b => b.setAttribute('aria-pressed', String(!!chosen && String(chosen.id) === b.dataset.id)));
+    };
+    form.addEventListener('change', show);
+    const input = document.getElementById('file');
+    input.addEventListener('change', () => { if (input.files.length) { chosen = input.files[0]; show(); } });
+
+    const library = document.getElementById('library');
+    if (library) {
+        const toggle = document.getElementById('library-btn'), q = document.getElementById('library-q');
+        let asked = 0, typing;
+        const find = async () => {
+            const turn = ++asked, say = document.getElementById('library-note'), files = document.getElementById('library-files');
+            say.textContent = 'Looking…';
+            let found;
+            try {
+                const res = await fetch('{{ url_for("video_library") }}?q=' + encodeURIComponent(q.value));
+                if (!res.ok) throw res;
+                found = await res.json();
+            } catch (error) {
+                if (turn === asked) say.textContent = Insights.explain(error, 'Could not search the library.');
+                return;
+            }
+            if (turn !== asked) return;
+            say.textContent = !found.files.length ? 'No videos match.' : found.total > found.files.length
+                ? `The first ${found.files.length} of ${found.total.toLocaleString()}, those on this computer first. Search to narrow it down.` : '';
+            files.replaceChildren(...found.files.map(file => {
+                const b = document.createElement('button');
+                Object.assign(b, { type: 'button', className: 'videos-file', title: file.where });
+                b.dataset.id = file.id;
+                const none = () => Object.assign(document.createElement('span'), { className: 'videos-none' });
+                if (file.thumb) {
+                    const img = document.createElement('img');
+                    Object.assign(img, { src: `/library/thumb/${file.id}`, alt: '', loading: 'lazy' });
+                    img.addEventListener('error', () => img.replaceWith(none()));
+                    b.append(img);
+                } else b.append(none());
+                const small = document.createElement('small');
+                small.textContent = file.here ? size(file.mb) : `${size(file.mb)}, in the cloud`;
+                b.append(file.name, small);
+                b.addEventListener('click', () => { chosen = file; input.value = ''; show(); });
+                return b;
+            }));
+            show();
+        };
+        toggle.addEventListener('click', () => {
+            library.hidden = !library.hidden;
+            toggle.setAttribute('aria-expanded', String(!library.hidden));
+            if (!library.hidden) find();
+        });
+        q.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(find, 300); });
+        q.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+    }
+
+    const brand = () => { const pick = document.getElementById('brand'); return pick ? pick.value : ''; };
+    const headers = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+    const send = async (url, data) => {
+        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(data) });
+        const answer = await res.json().catch(() => ({}));
+        if (res.ok && !answer.error) return answer;
+        throw Object.assign(new Error(answer.error || 'failed'), answer.error ? { userMessage: answer.error } : { status: res.status });
+    };
+    // One piece of the file, tried again a few times when the connection drops.
+    const PIECE = 32 * 1024 * 1024;
+    const sendPiece = (token, file, at, told) => new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `{{ url_for("video_upload") }}/${token}?at=${at}`);
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.addEventListener('progress', event => told(at + event.loaded));
+        xhr.addEventListener('load', () => {
+            let answer = {};
+            try { answer = JSON.parse(xhr.responseText); } catch (_) { /* a server error page */ }
+            if (xhr.status === 200) resolve(answer);
+            else reject(Object.assign(new Error('refused'), answer.error ? { userMessage: answer.error, final: true } : { status: xhr.status }));
+        });
+        xhr.addEventListener('error', () => reject(Object.assign(new Error('network'), { userMessage: 'The connection dropped. Try again.' })));
+        xhr.send(file.slice(at, at + PIECE));
+    });
+    const upload = async file => {
+        const bar = document.getElementById('sending');
+        const told = sent => {
+            const done = Math.min(100, Math.round(sent / file.size * 100));
+            bar.setAttribute('aria-valuenow', done);
+            bar.firstElementChild.style.width = `${done}%`;
+            note.textContent = done < 100 ? `Uploading, ${done}%. Keep this page open.` : 'Almost there.';
+        };
+        try {
+            const { token } = await send('{{ url_for("video_upload") }}', { name: file.name, size: file.size, job: job(), brand: brand() });
+            bar.hidden = false;
+            for (let at = 0; ;) {
+                let answer;
+                for (let attempt = 1; !answer; attempt++) {
+                    try { answer = await sendPiece(token, file, at, told); } catch (error) {
+                        if (error.final || attempt === 4) throw error;
+                        note.textContent = 'The connection dropped. Trying again.';
+                        await new Promise(done => setTimeout(done, attempt * 1000));
+                    }
+                }
+                if (answer.redirect) return answer;
+                at = answer.got;
+            }
+        } finally { bar.hidden = true; }
+    };
+    const fromLibrary = file => send('{{ url_for("video_from_library") }}', { file_id: file.id, job: job(), brand: brand() });
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (button.disabled) return;
+        Insights.busy(button, chosen instanceof File ? upload(chosen) : fromLibrary(chosen), { label: 'Starting…' })
+            .then(answer => { window.location.href = answer.redirect; })
+            .catch(error => { show(); Insights.toast(Insights.explain(error, 'The video was not added.'), 'error'); });
+    });
+    show();
+}
+
+document.querySelectorAll('[data-delete]').forEach(button => button.addEventListener('click', () => {
+    const row = button.closest('.videos-row'), none = document.getElementById('no-videos');
+    const empty = () => { none.hidden = !!document.querySelector('.videos-row:not([hidden])'); };
+    Insights.deferred(o => fetch(`/videos/${row.dataset.id}/delete`, { method: 'POST', body: '{}', keepalive: o.keepalive,
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } }).then(res => { if (!res.ok) throw res; }), {
+        message: `Deleted "${row.dataset.name}" and its clips. Drafts in Compose stay.`,
+        hide: () => { row.hidden = true; empty(); }, restore: () => { row.hidden = false; empty(); },
+    });
+}));
+
+// Rows that are being worked on say how far they are, until they are done.
+const STEPS = {{ steps|tojson }};
+function standing(state) {
+    if (state.status === 'queued') return 'Waiting its turn';
+    if (state.status === 'working') return `${STEPS[state.step] || 'Starting'}, ${Math.round(state.progress * 100)}%`;
+    const making = state.clips.filter(clip => ['queued', 'working'].includes(clip.status)).length;
+    return making ? `Making ${making} clip${making === 1 ? '' : 's'}` : null;
+}
+document.querySelectorAll('.videos-row[data-busy]').forEach(row => {
+    const look = async () => {
+        if (row.hidden) return;
+        const res = await fetch(`/videos/${row.dataset.id}/state`).catch(() => null);
+        const state = res && res.ok ? await res.json() : null;
+        const text = state && standing(state), stand = row.querySelector('[data-stand]');
+        if (state && !text) {
+            stand.textContent = state.status === 'failed' ? state.error : 'Ready to look at';
+            stand.classList.toggle('is-wrong', state.status === 'failed');
+            return;
+        }
+        if (text) stand.textContent = text;
+        setTimeout(look, 3000);
+    };
+    setTimeout(look, 3000);
+});
+</script>
+{% endblock %}

@@ -351,6 +351,9 @@ import document_extractor
 import graphics
 import month_plan
 import post_results
+import speech
+import video_render
+import video_studio
 from starter_prompts import grouped_starter_prompts
 import linkedin_client
 from linkedin_client import (
@@ -4402,6 +4405,324 @@ def brand_designs_save(brand_id):
     # All of them is stored as no choice, so a design added later is included.
     database.update_brand(brand_id, designs=[] if len(picked) == len(graphics.DESIGNS) else picked)
     return jsonify({"success": True, "redirect": url_for('brand_page'), "count": len(picked)})
+
+
+# ── Videos: clips, captions and shapes ──────────────────────────────────────
+#
+# video_studio.py does the work, in the background; these routes bring a video in,
+# show where it stands and take the owner's changes. Every change answers with the
+# page's whole state, so what the page shows is what is stored.
+
+VIDEO_FILES = re.compile(r"preview\.mp4|poster\.jpg|clip-\d+\.jpg|clip-\d+-[0-9a-f]{16}\.mp4")
+
+
+def _video_request(project_id=None, clip_id=None):
+    """``(project, clip, JSON body, None)`` for a change from the Videos pages, or ``(None, None, None, response)``."""
+    refuse = lambda text, status: (None, None, None, (jsonify({"error": text}), status))
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return refuse("Use the Videos page for this", 400)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return refuse("Reload the page and try again.", 400)
+    clip = database.get_video_clip(clip_id) if clip_id is not None else None
+    if clip_id is not None:
+        project_id = clip['project_id'] if clip else None
+    project = database.get_video_project(project_id) if project_id is not None else None
+    if project is None:
+        return refuse("That is no longer there. Go back to your videos.", 404)
+    return project, clip, data, None
+
+
+def _video_accounts(project) -> list:
+    """The accounts this video's drafts are ticked for."""
+    return video_studio.accounts_for(project, _connected_platforms())
+
+
+def _video_state(project) -> dict:
+    """Everything the page of one video shows, except its words."""
+    settings = {**video_studio.SETTINGS[project['job']], **project['settings']}
+    if project['words'] is None:
+        settings['style'] = 'off'
+    state = {"id": project['id'], "job": project['job'], "status": project['status'], "error": project['error'],
+             "step": project['step'], "progress": project['progress'], "settings": settings, "clips": []}
+    if project['status'] != 'ready':
+        return state
+    info = project['info']
+    width, height, _rate = video_render.frame_size(info, settings['shape'], 1)
+    state.update(frame=[width, height], source=[info['width'], info['height']],
+                 caption_at=video_render.caption_top(settings['place'], width, height) / height)
+    for clip in database.list_video_clips(project['id']):
+        plan = video_studio.recipe(project, clip)
+        current = video_studio.is_current(project, clip)
+        state['clips'].append({
+            **{key: clip[key] for key in ('id', 'title', 'why', 'post', 'start', 'end', 'first_word', 'last_word', 'crop',
+                                          'progress', 'error', 'status')},
+            "keep": bool(clip['keep']), "current": current,
+            "file": url_for('video_file', project_id=project['id'], name=clip['file']) if current else None,
+            "added": url_for('compose_page', card=clip['standalone_post_id'])
+            if clip['standalone_post_id'] and clip['url_for'] == clip['made_with'] and current
+            and get_standalone_post(clip['standalone_post_id']) else None,
+            "groups": video_render.caption_groups(plan['words'], clip['start'], clip['end'], settings['shape'])
+            if plan['style'] != 'off' else [],
+        })
+        state['colors'] = plan['colors']
+    return state
+
+
+def _video_changed(project_id, **more):
+    return jsonify({"success": True, "state": _video_state(database.get_video_project(project_id)), **more})
+
+
+@app.route('/videos')
+def videos_page():
+    """Bring a video in, and every video brought in so far."""
+    projects = database.list_video_projects()
+    for project in projects:
+        project['mb'] = video_studio.bytes_used(project) / video_media.MB
+        project['poster'] = os.path.exists(video_studio.file_of(project, 'poster.jpg'))
+    chosen = request.args.get('library', type=int)
+    row = database.get_library_file(chosen) if chosen else None
+    default = database.get_default_brand()
+    return render_template(
+        'videos.html', projects=projects, problem=video_studio.ready(), engine=speech.engine(), jobs=video_studio.JOBS,
+        steps=video_studio.STEPS, library=bool(database.latest_library_scan()), brand_id=default['id'] if default else None,
+        most_gb=video_studio.MOST_UPLOAD // 1024 // video_media.MB,
+        picked=_library_video(row) if row and row['kind'] == 'video' else None)
+
+
+def _library_video(row) -> dict:
+    return {"id": row['id'], "name": row['name'], "mb": round((row['size'] or 0) / video_media.MB, 1),
+            "here": media_probe.is_materialized(row['path']), "thumb": media_probe.cached_thumb(row['path']) is not None,
+            "where": os.path.dirname(row['rel_path'] or '')}
+
+
+@app.route('/videos/library')
+def video_library():
+    """Videos of the Content Library to choose from. Nothing is downloaded to list them."""
+    scan = database.latest_library_scan()
+    if not scan:
+        return jsonify({"files": [], "total": 0})
+    rows, total = database.library_videos(scan['id'], request.args.get('q'))
+    return jsonify({"total": total, "files": [_library_video(row) for row in rows]})
+
+
+def _video_brand(raw) -> int | None:
+    brand = brand_profile.pick_brand(brand_profile.parse_choice(raw))
+    return brand['id'] if brand else None
+
+
+@app.route('/videos/upload', methods=['POST'])
+def video_upload():
+    """Say what is about to be sent. What cannot be taken is refused here, before any of it is on its way."""
+    data = request.get_json(silent=True)
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest' or not isinstance(data, dict):
+        return jsonify({"error": "Use the Videos page for this"}), 400
+    try:
+        token = video_studio.begin_upload(str(data.get('name') or ''), data.get('size'), data.get('job'), _video_brand(data.get('brand')))
+    except (video_render.VideoProblem, brand_profile.BrandError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"success": True, "token": token})
+
+
+@app.route('/videos/upload/<token>', methods=['POST'])
+def video_upload_piece(token):
+    """Take the next piece, as the body of the request. In pieces, because a proxy in front may refuse
+    a large body, and because a dropped connection should not cost the whole file."""
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return jsonify({"error": "Use the Videos page for this"}), 400
+    try:
+        got, project_id = video_studio.add_piece(token, request.args.get('at', type=int, default=-1), request.stream)
+    except video_render.VideoProblem as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"success": True, "got": got, "redirect": url_for('video_page', project_id=project_id) if project_id else None})
+
+
+@app.route('/videos/from-library', methods=['POST'])
+def video_from_library():
+    """Work on a library video where it is."""
+    data = request.get_json(silent=True)
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest' or not isinstance(data, dict):
+        return jsonify({"error": "Use the Videos page for this"}), 400
+    if not isinstance(data.get('file_id'), int):
+        return jsonify({"error": "Pick a video first."}), 400
+    try:
+        project_id = video_studio.start(data.get('job'), '', _video_brand(data.get('brand')), library_file_id=data['file_id'])
+    except (video_render.VideoProblem, brand_profile.BrandError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"success": True, "redirect": url_for('video_page', project_id=project_id)})
+
+
+@app.route('/videos/<int:project_id>')
+def video_page(project_id):
+    """One video: how far it is, then its clips, words and look."""
+    project = database.get_video_project(project_id)
+    if project is None:
+        return redirect(url_for('videos_page'))
+    brand = video_studio.brand_of(project)
+    words = project['words'] or []
+    colors = [c for c in (brand or {}).get('colors') or [] if re.fullmatch(r"#[0-9a-fA-F]{6}", c)]
+    vivid = video_render.caption_colors(colors)['accent']
+    return render_template(
+        'video.html', project=project, brand=brand, state=_video_state(project), words=words,
+        lines=[[line['first'], line['last'], line['start']] for line in video_studio.sentences(words)],
+        steps=[(key, video_studio.STEPS[key]) for key in video_studio.STEPS
+               if key == 'fetch' or (key == 'listen' and project['job'] != 'resize') or (key == 'pick' and project['job'] == 'clips')],
+        shapes=video_render.SHAPES, fits=video_render.FITS, styles=video_render.STYLES, places=video_render.PLACES,
+        colors=colors, vivid=colors.index(vivid) if vivid in colors else None, limit=video_studio.POST,
+        strip=video_render.STRIP, going=[platform_name(a['platform']) for a in _video_accounts(project)])
+
+
+@app.route('/videos/<int:project_id>/state')
+def video_state(project_id):
+    project = database.get_video_project(project_id)
+    return jsonify(_video_state(project)) if project else (jsonify({"error": "This video was deleted."}), 404)
+
+
+@app.route('/videos/<int:project_id>/file/<name>')
+def video_file(project_id, name):
+    """A picture or video Insights made for this project. Never the original."""
+    project = database.get_video_project(project_id)
+    if project is None or not VIDEO_FILES.fullmatch(name):
+        abort(404)
+    pretty = None
+    if request.args.get('download'):
+        clip = next((c for c in database.list_video_clips(project_id) if c['file'] == name), None)
+        pretty = (secure_filename((clip or {}).get('title') or '') or 'clip') + '.mp4'
+    return send_from_directory(video_studio.folder_of(project), name, as_attachment=bool(pretty), download_name=pretty)
+
+
+@app.route('/videos/<int:project_id>/look', methods=['POST'])
+def video_look(project_id):
+    """Shape, fit and captions, for every clip of the video."""
+    project, _clip, data, problem = _video_request(project_id)
+    if problem:
+        return problem
+    video_studio.set_look(project, data)
+    return _video_changed(project_id)
+
+
+@app.route('/videos/<int:project_id>/word', methods=['POST'])
+def video_word(project_id):
+    """Correct a word that was misheard."""
+    project, _clip, data, problem = _video_request(project_id)
+    if problem:
+        return problem
+    try:
+        changed = video_studio.set_word(project, data.get('index') if isinstance(data.get('index'), int) else -1,
+                                        data.get('text'), bool(data.get('everywhere')))
+    except video_render.VideoProblem as exc:
+        return jsonify({"error": str(exc)}), 400
+    words = database.get_video_project(project_id)['words']
+    return _video_changed(project_id, words={index: words[index][0] for index in changed})
+
+
+@app.route('/videos/<int:project_id>/<any(more, clip):what>', methods=['POST'])
+def video_more(project_id, what):
+    """Another clip: moments the AI finds, or one that starts at a sentence the owner picked."""
+    project, _clip, data, problem = _video_request(project_id)
+    if problem:
+        return problem
+    made = None
+    try:
+        if what == 'more':
+            video_studio.pick_more(project)
+        else:
+            made = video_studio.clip_from(project, data.get('first') if isinstance(data.get('first'), int) else -1)
+    except video_render.VideoProblem as exc:
+        return jsonify({"error": str(exc)}), 422
+    database.update_video_project(project_id, error=None)
+    return _video_changed(project_id, clip=made)
+
+
+@app.route('/videos/<int:project_id>/make', methods=['POST'])
+def video_make(project_id):
+    """Have the chosen clips made. One that is already made as it is now is left alone."""
+    project, _clip, data, problem = _video_request(project_id)
+    if problem:
+        return problem
+    wanted = data.get('clips') if isinstance(data.get('clips'), list) else []
+    clips = [clip for clip in database.list_video_clips(project_id) if clip['id'] in wanted]
+    if not clips:
+        return jsonify({"error": "Choose at least one clip."}), 400
+    count = video_studio.ask_for(project, clips)
+    return _video_changed(project_id, count=count)
+
+
+@app.route('/videos/<int:project_id>/retry', methods=['POST'])
+def video_retry(project_id):
+    """Try a failed video again, or use it for something else."""
+    project, _clip, data, problem = _video_request(project_id)
+    if problem:
+        return problem
+    try:
+        if data.get('job'):
+            video_studio.change_job(project, data['job'])
+        elif database.update_video_project(project_id, only_if='failed', status='queued', error=None, attempts=0):
+            video_studio.wake()
+    except video_render.VideoProblem as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"success": True, "redirect": url_for('video_page', project_id=project_id)})
+
+
+@app.route('/videos/<int:project_id>/delete', methods=['POST'])
+def video_delete(project_id):
+    """Remove a video from Insights. An original in the library, and drafts in Compose, stay."""
+    project, _clip, _data, problem = _video_request(project_id)
+    if problem:
+        return problem
+    video_studio.delete(project)
+    return jsonify({"success": True})
+
+
+@app.route('/videos/clips/<int:clip_id>', methods=['POST'])
+def video_clip_save(clip_id):
+    """Change one clip: its post, whether it is wanted, where it is cut, what a crop shows."""
+    project, clip, data, problem = _video_request(clip_id=clip_id)
+    if problem:
+        return problem
+    fields = {'post': str(data['post'] or '').strip()[:1000]} if 'post' in data else {}
+    if 'keep' in data:
+        fields['keep'] = 1 if data['keep'] else 0
+    if isinstance(data.get('crop'), (int, float)):
+        fields['crop'] = round(min(1.0, max(0.0, float(data['crop']))), 3)
+    try:
+        if 'first' in data or 'last' in data:
+            first, last = data.get('first', clip['first_word']), data.get('last', clip['last_word'])
+            if not isinstance(first, int) or not isinstance(last, int):
+                raise video_render.VideoProblem("Pick a word to cut at.")
+            video_studio.set_cut(project, clip, first, last)
+    except video_render.VideoProblem as exc:
+        return jsonify({"error": str(exc)}), 400
+    database.update_video_clip(clip_id, **fields)
+    return _video_changed(project['id'])
+
+
+def _store_clip(path: str) -> str:
+    """Put a finished clip where the platforms can fetch it, and return its address."""
+    if not CLOUDINARY_CONFIGURED:
+        raise video_render.VideoProblem("Posting a video needs Cloudinary, which gives it an address the platforms can reach. "
+                                        "Set it up, or download the clip and post it yourself.")
+    try:
+        result = cloudinary.uploader.upload(path, folder="insights", resource_type="video", timeout=300)
+    except Exception as exc:
+        app.logger.error("videos: Cloudinary did not take a clip: %s", exc)
+        raise video_render.VideoProblem("The clip could not be uploaded. Check your connection, then try again.") from exc
+    add_uploaded_image(filename=result['public_id'].split('/')[-1], url=result['secure_url'], storage='cloudinary',
+                       size=result.get('bytes', os.path.getsize(path)), media_type='video')
+    return result['secure_url']
+
+
+@app.route('/videos/clips/<int:clip_id>/compose', methods=['POST'])
+def video_clip_compose(clip_id):
+    """Put a finished clip in Compose as a draft. Nothing is queued or posted."""
+    project, clip, _data, problem = _video_request(clip_id=clip_id)
+    if problem:
+        return problem
+    try:
+        done = video_studio.to_compose(project, clip, _video_accounts(project), _store_clip)
+    except video_render.VideoProblem as exc:
+        return jsonify({"error": str(exc)}), 422
+    return _video_changed(project['id'], left_out=done['left_out'], card=url_for('compose_page', card=done['post_id']))
 
 
 # ── Results: what worked, and when to post more of it ───────────────────────
@@ -15645,6 +15966,11 @@ def start_workers():
     if post_results.enabled():
         threading.Thread(target=post_results.worker_loop, daemon=True).start()
         app.logger.info("Results worker started")
+
+    # Videos worker: makes clips and captions, one at a time. What was running when
+    # Insights last stopped is picked up again.
+    threading.Thread(target=video_studio.worker_loop, daemon=True).start()
+    app.logger.info("Videos worker started")
 
     # One-time backfill for YouTube channel names
     backfill_thread = threading.Thread(target=_backfill_youtube_channels_bg, daemon=True)

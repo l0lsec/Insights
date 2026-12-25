@@ -60,6 +60,7 @@ Catalogue a large media archive and sort it by **year** and **category**: built 
 - **Results** - See which posts did best, what they share, and which hours really do better, from your own numbers. See [Results](#results)
 - **Tone Selection** - Choose from professional, casual, witty, educational, or promotional tones
 - **Graphics and Carousels** - Turn a post's own words into a finished picture or a swipeable carousel in your brand's colors, edited by clicking the words. See [Graphics and Carousels](#graphics-and-carousels)
+- **Clips and Captions** - Turn a long video into short clips with captions that light up word by word, caption a video, or change its shape. See [Clips and Captions](#clips-and-captions)
 - **Image Management** - Upload images, search stock photos (Unsplash, Pexels, Pixabay), and attach to posts
 - **Bulk Operations** - Bulk edit, delete, find-and-replace, and image assignment across posts
 
@@ -198,7 +199,10 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
 | `stock_images.py` | Stock image search across Unsplash, Pexels, and Pixabay with keyword extraction |
 | `templates/` | Flask HTML templates for all pages (feeds, articles, compose, schedule, library, `brand.html`, etc.) |
 | `graphics.py` | Graphics and carousels - the designs, colors that can always be read, filling them in from a post, and drawing them with a headless browser |
-| `static/` | Static assets (logo, favicon) and shared scripts. `graphic-fit.js` sizes a graphic's text, in the editor and in the drawn picture alike |
+| `speech.py` | What is said in a recording, word by word, and when: the largest local Whisper model for the words, a small one for the times |
+| `video_render.py` | Turning a stretch of a video into a finished clip: where to cut, shapes, HDR and rotation, captions, and a file every platform takes |
+| `video_studio.py` | The Videos page's work: bringing videos in, the background worker, picking moments, and drafts in Compose |
+| `static/` | Static assets (logo, favicon) and shared scripts. `graphic-fit.js` sizes a graphic's text, and `caption-draw.js` draws captions, in the preview and in the finished file alike |
 | `insights.db` | Local SQLite database (created on first run) |
 
 ## Requirements
@@ -210,6 +214,9 @@ One shared inbox for every conversation: texts, calls, comments on your posts, a
   - [`mlx-whisper`](https://github.com/ml-explore/mlx-examples/tree/main/whisper) (recommended for Apple Silicon Macs)
   - [`faster-whisper`](https://github.com/guillaumekln/faster-whisper) (Linux, Windows, Intel Macs)
   - OpenAI Whisper API (no extra package needed - uses your API key)
+
+For **Clips and Captions**: FFmpeg, one of the two local packages above, and the
+drawing browser that Graphics uses.
 
 For the **Content Library** specifically:
 
@@ -763,6 +770,58 @@ Instagram, Threads and Facebook need Cloudinary set up, as for any image.
 Verify with `python scripts/check_graphics.py <section>` (see the file for the
 sections).
 
+### Clips and Captions
+
+**Create > Videos** does three things with a video of yours, from a file or from
+the Content Library. Use videos you have the rights to.
+
+- **Clips from a long video** (up to 4 hours). Insights listens to every word and
+  picks the moments that work on their own, 15 to 60 seconds each, up to eight, and
+  says why. Tick the ones you want, find more, or start one at any sentence.
+- **Captions on a video**, and a **new shape** for one (up to 15 minutes each):
+  vertical, portrait, square, wide, or as it is. The whole picture over blurred edges,
+  or filling the frame with a crop you move.
+
+Then:
+
+- **Captions light up word by word** in your brand's color, in three styles. In tests
+  with real speech, 98 to 99 words in 100 light up within 0.15 seconds of being said.
+  Click a word to fix it, everywhere it was misheard if you like, or to start or end the
+  clip there. Dotted words are the ones worth checking. Cuts fall between words, in
+  the silence when there is one.
+- **What you see is what you get.** The preview and the finished file draw their
+  captions with the same script. Once a clip is made, the page plays the file itself.
+- **Phone footage comes out right.** HDR is brought back to natural color, sideways
+  video is turned upright, and uneven frame rates are evened out.
+- **Finished clips become drafts in Compose**, with a post written from what is said in
+  the clip and nothing else, on the accounts of the brand you picked. Nothing is queued or
+  posted. You can also download the file.
+- **The work runs in the background,** one video at a time, and picks up where it was
+  after a restart.
+
+Everything happens on your computer, with FFmpeg. The sound stays on this computer; only the
+transcript goes to the AI you have set up, to pick the moments. Files are kept in
+`~/.insights/videos` until you delete the video on the Videos page. A library original is
+only read. If it is still in the cloud, its size is shown first, and Insights never
+takes the last 5 GB of your disk.
+
+**Words are heard better by a larger model.** With `whisper-cli` (whisper.cpp) and a model
+such as `ggml-large-v3-turbo.bin` in `~/.cache/whisper`, Insights takes the words from it
+and the times from mlx-whisper. Without them it uses mlx-whisper's small model, or
+faster-whisper on other systems.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `VIDEO_FOLDER` | `~/.insights/videos` | Where videos and clips are kept |
+| `VIDEO_SPEECH_MODEL` | the best one found | A whisper.cpp `.bin` file, or the name of an mlx-whisper or faster-whisper model |
+
+Files are MP4 (H.264, 30 frames a second, or 24 or 25 when that is how it was filmed) inside
+every platform's documented limits. X documents nothing larger than 1280 by 1024, so X is
+sent a smaller copy. Platforms fetch videos from a public address, so posting them needs
+Cloudinary, which takes up to 100 MB.
+
+Verify with `python scripts/check_studio.py <section>` (see the file for the sections).
+
 ### Results
 
 **Results** shows what worked: your best posts against what the account usually
@@ -925,7 +984,7 @@ Every Compose card has a **🎬 Add Video** control under the image, and the **W
 | Platform | How the video is sent | Documented limits |
 |----------|----------------------|-------------------|
 | LinkedIn | Videos API: 4 MB parts uploaded with ETags, finalized, then the post is created once the video is `AVAILABLE` | 3 s – 30 min, ≤ 500 MB, MP4 |
-| X | Chunked media upload (`tweet_video`, segments ≤ 5 MB) and a wait for processing | 140 s without Premium, ≤ 1 GB here |
+| X | Chunked media upload (`tweet_video`, segments ≤ 5 MB) and a wait for processing. A video larger than 1280 by 1024 is sent as a smaller copy | ≤ 20 min without Premium, ≤ 1 GB here |
 | Threads | `VIDEO` container, polled until `FINISHED`, then published | ≤ 5 min, ≤ 1 GB, MP4/MOV |
 | Facebook | Page `/videos` edge by `file_url`, caption as the description | ≤ 20 min, ≤ 1 GB |
 | Instagram | Published as a **Reel** (a format you chose on purpose, such as carousel or story, is kept) | 3 s – 15 min |

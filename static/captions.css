@@ -1,0 +1,21 @@
+/* The look of captions, for the preview (video.html) and for the pictures laid over the
+   finished video (video_render.py). Every size follows --u, one pixel of a frame that is
+   1080 on its short side, and --fit, which static/caption-draw.js lowers for long words. */
+.caption-strip {
+    position: absolute; left: 6%; right: 6%;
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, "DejaVu Sans", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+    font-size: calc(84px * var(--u, 1) * var(--fit, 1)); font-weight: 800; line-height: 1.22; letter-spacing: -.01em;
+    color: #ffffff;
+}
+.caption-said { max-width: 100%; text-wrap: balance; }
+.caption-word { display: inline-block; white-space: nowrap; padding: 0 .12em; border-radius: .2em; }
+.caption-pop .caption-word, .caption-plain .caption-word {
+    -webkit-text-stroke: .15em #101018; paint-order: stroke fill; text-shadow: 0 .04em .18em rgba(0, 0, 0, .5);
+}
+.caption-pop .caption-word.is-lit {
+    background: var(--accent); color: var(--on-accent); -webkit-text-stroke: 0; text-shadow: none;
+}
+.caption-panel .caption-said { background: rgba(16, 16, 24, .9); padding: .28em .45em; border-radius: .32em; }
+.caption-panel .caption-word { padding: 0 .1em; }
+.caption-panel .caption-word.is-lit { color: var(--accent-ink); }

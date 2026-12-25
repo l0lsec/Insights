@@ -699,7 +699,8 @@ async function browse(filters) {
             <td><a href="#" class="font-monospace small text-decoration-none"
                    title="Open this file"
                    onclick="openFile(${f.id});return false">${esc(f.rel_path)}</a>
-                ${f.dup_group > 1 ? `<span class="badge bg-warning text-dark">×${f.dup_group} duplicate</span>` : ''}</td>
+                ${f.dup_group > 1 ? `<span class="badge bg-warning text-dark">×${f.dup_group} duplicate</span>` : ''}
+                ${f.kind === 'video' ? `<a class="small ms-2" href="/videos?library=${f.id}">Make clips</a>` : ''}</td>
             <td>${f.year || ''}</td>
             <td><span class="badge bg-secondary">${esc(f.category)}</span>
                 <div class="text-muted small">${esc(f.classified_by || '')}</div></td>
