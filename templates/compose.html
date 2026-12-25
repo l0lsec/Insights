@@ -959,24 +959,24 @@
             <div class="col-md-8">
                 <label class="form-label fw-bold mb-3">Select Platforms</label>
                 <div class="d-flex flex-wrap gap-3" id="platform-checkboxes">
-                    <label class="platform-checkbox-box selected" data-platform="linkedin">
+                    <label class="platform-checkbox-box{{ ' selected' if starts_ticked('linkedin') }}" data-platform="linkedin">
                         <span class="check-indicator"></span>
-                        <input type="checkbox" class="d-none" value="linkedin" id="platform-linkedin" checked>
+                        <input type="checkbox" class="d-none" value="linkedin" id="platform-linkedin"{{ ' checked' if starts_ticked('linkedin') }}>
                         💼 LinkedIn
                     </label>
-                    <label class="platform-checkbox-box selected" data-platform="threads">
+                    <label class="platform-checkbox-box{{ ' selected' if starts_ticked('threads') }}" data-platform="threads">
                         <span class="check-indicator"></span>
-                        <input type="checkbox" class="d-none" value="threads" id="platform-threads" checked>
+                        <input type="checkbox" class="d-none" value="threads" id="platform-threads"{{ ' checked' if starts_ticked('threads') }}>
                         🧵 Threads
                     </label>
-                    <label class="platform-checkbox-box selected" data-platform="twitter">
+                    <label class="platform-checkbox-box{{ ' selected' if starts_ticked('twitter') }}" data-platform="twitter">
                         <span class="check-indicator"></span>
-                        <input type="checkbox" class="d-none" value="twitter" id="platform-twitter" checked>
+                        <input type="checkbox" class="d-none" value="twitter" id="platform-twitter"{{ ' checked' if starts_ticked('twitter') }}>
                         𝕏 Twitter
                     </label>
-                    <label class="platform-checkbox-box selected" data-platform="facebook">
+                    <label class="platform-checkbox-box{{ ' selected' if starts_ticked('facebook') }}" data-platform="facebook">
                         <span class="check-indicator"></span>
-                        <input type="checkbox" class="d-none" value="facebook" id="platform-facebook" checked>
+                        <input type="checkbox" class="d-none" value="facebook" id="platform-facebook"{{ ' checked' if starts_ticked('facebook') }}>
                         📘 Facebook
                     </label>
                     <label class="platform-checkbox-box" data-platform="instagram" title="Instagram posts require an image">
@@ -1024,10 +1024,10 @@
                 <label class="form-label fw-bold" for="posts-per-platform">Posts per Platform</label>
                 <div class="input-group">
                     <button class="btn btn-outline-secondary" type="button" onclick="adjustPostCount(-1)">−</button>
-                    <input type="number" class="form-control text-center" id="posts-per-platform" value="10" min="1" max="10">
+                    <input type="number" class="form-control text-center" id="posts-per-platform" value="{{ DEFAULT_DRAFTS }}" min="1" max="10" aria-describedby="draft-total">
                     <button class="btn btn-outline-secondary" type="button" onclick="adjustPostCount(1)">+</button>
                 </div>
-                <small class="text-muted">Generate 1-10 unique posts per platform</small>
+                <small class="text-muted" id="draft-total" role="status"></small>
             </div>
         </div>
         
@@ -1095,7 +1095,6 @@
                 <!-- Library Tab -->
                 <div class="tab-pane fade" id="image-library-pane" role="tabpanel">
                     <div id="image-library-grid" class="d-flex flex-wrap gap-2" style="max-height: 200px; overflow-y: auto;">
-                        <div class="text-muted small">Loading images...</div>
                     </div>
                     <small class="text-muted mt-1 d-block">Click an image to select it</small>
                 </div>
@@ -1180,7 +1179,7 @@
             <button type="button" class="btn btn-lg text-white" id="generate-btn" 
                     style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);"
                     onclick="generatePosts()">
-                ✨ Generate & Save Posts
+                ✨ Generate drafts
             </button>
         </div>
         
@@ -1565,7 +1564,7 @@
                             <div class="ig-layer-host" id="ig-text-layer-host"></div>
                             <div class="ig-layer-host" id="ig-tag-pin-host"></div>
                         </div>
-                        <div class="small text-muted mt-2 text-center" id="ig-preview-dims">Loading media…</div>
+                        <div class="small text-muted mt-2 text-center" id="ig-preview-dims"></div>
                     </div>
                     <div class="col-md-6">
                         <div class="btn-group btn-group-sm w-100 mb-3" role="group" id="ig-editor-mode-row">
@@ -1708,7 +1707,6 @@
                 <!-- Library Pane -->
                 <div id="bulk-add-library-pane" class="d-none">
                     <div id="bulk-add-library-grid" class="d-flex flex-wrap gap-2" style="max-height: 200px; overflow-y: auto;">
-                        <div class="text-muted small">Loading...</div>
                     </div>
                 </div>
                 
@@ -1880,6 +1878,7 @@
     </div>
 </div>
 
+<script src="{{ url_for('static', filename='draft-picker.js') }}"></script>
 <script>
 let linkedinConnected = false;
 let threadsConnected = false;
@@ -1962,6 +1961,9 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
     
+    DraftPicker.start({ kind: 'compose', button: document.getElementById('generate-btn'), total: document.getElementById('draft-total') });
+    updateManualComposerCount();
+
     // Account buttons under the platform picker toggle like the platform boxes.
     document.querySelectorAll('.account-target-btn').forEach(btn => {
         btn.addEventListener('click', function (event) {
@@ -2384,6 +2386,8 @@ function adjustPostCount(delta) {
     let value = parseInt(input.value) || 1;
     value = Math.max(1, Math.min(10, value + delta));
     input.value = value;
+    Insights.check(input);
+    DraftPicker.draw();
 }
 
 function previewBulkImage() {
@@ -2689,6 +2693,7 @@ async function saveManualPost() {
         .then(response => response.json())
         .then(data => {
             if (!data.success) throw new Error(data.error || 'Failed to save post');
+            DraftPicker.remember({ count: false });
             const n = (data.post_ids || []).length;
             // The reload below wipes a toast, so what the platforms will make of
             // the video is said up front, the way the form under the list does.
@@ -3136,6 +3141,8 @@ function generatePosts() {
         return;
     }
     
+    if (!Insights.check(document.getElementById('posts-per-platform'), { focus: true })) return;
+
     const brandSelect = document.getElementById('brand-select');
     if (currentSpeaker()?.clash) {
         Insights.fieldError(brandSelect, 'Choose who is speaking: these accounts belong to two brands.', { focus: true });
@@ -3218,6 +3225,7 @@ function generatePosts() {
         document.getElementById('generate-btn').disabled = false;
         
         if (data.success) {
+            DraftPicker.remember();
             if (data.notice) {
                 showToast(data.notice, 'info');
                 setTimeout(() => showToast('Posts generated and saved! Refreshing...', 'success'), 2600);
@@ -3650,7 +3658,7 @@ function loadImageLibrary(context, postId = null) {
         return;
     }
     
-    grid.innerHTML = '<div class="text-muted small">Loading images...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Loading images' });
     
     fetch('/compose/list-images')
         .then(response => response.json())
@@ -3742,7 +3750,7 @@ function autoSearchStockImages(postId) {
     const grid = document.getElementById(`post-stock-grid-${postId}`);
     const searchInput = document.getElementById(`post-stock-search-${postId}`);
     
-    grid.innerHTML = '<div class="text-muted small">🔍 Searching for images...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Searching for images' });
     
     // Fetch images based on post content
     fetch(`/compose/post/${postId}/stock-image?count=8`)
@@ -3784,7 +3792,7 @@ function searchStockImages(postId) {
         return;
     }
     
-    grid.innerHTML = '<div class="text-muted small">🔍 Searching...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Searching for images' });
     
     fetch(`/compose/stock-images/search?q=${encodeURIComponent(query)}&count=8`)
         .then(response => response.json())
@@ -5208,7 +5216,7 @@ function renderIgPreview() {
 
     // Dimensions + fit verdict (async)
     st.dims = null;
-    document.getElementById('ig-preview-dims').textContent = 'Loading media…';
+    Insights.skeleton(document.getElementById('ig-preview-dims'), 'word', { label: 'Loading the picture or video' });
     const statusEl = document.getElementById('ig-fit-status');
     statusEl.className = 'alert alert-secondary py-2 small mb-3';
     statusEl.textContent = 'Checking dimensions…';
@@ -6083,6 +6091,7 @@ async function loadPostsBatch(limit) {
     if (signature !== renderedFilterSignature) return null;
 
     const offset = parseInt(controls.more.dataset.offset || '0', 10);
+    const coming = Insights.skeleton(container, 'cards', { append: true, label: 'Loading more posts' });
     let data;
     try {
         // Page within the filtered set: the server applies the same filters the
@@ -6097,6 +6106,8 @@ async function loadPostsBatch(limit) {
         autoLoadPaused = true;   // don't retry on every scroll tick
         showToast('Failed to load more posts: ' + e.message, 'error');
         return null;
+    } finally {
+        coming.remove();
     }
     if (renderedFilterSignature !== signature || JSON.stringify(currentPostFilters()) !== signature) {
         return null;
@@ -7894,7 +7905,7 @@ function previewBulkAddImageUrl() {
 
 function loadBulkAddImageLibrary() {
     const grid = document.getElementById('bulk-add-library-grid');
-    grid.innerHTML = '<div class="text-muted small">Loading...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Loading images' });
     
     fetch('/compose/list-images')
         .then(response => response.json())

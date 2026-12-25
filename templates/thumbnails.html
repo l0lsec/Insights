@@ -543,10 +543,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // --- Saved library ---
     function loadSavedThumbnails() {
+        if (!savedGrid.firstElementChild) Insights.skeleton(savedGrid, 'tiles', { count: 4, ratio: '16 / 9', label: 'Loading saved thumbnails' });
         fetch('/thumbnails/saved')
             .then(r => r.json())
             .then(data => {
-                if (!data.success) return;
+                if (!data.success) throw data;
                 const items = data.thumbnails || [];
                 savedGrid.innerHTML = '';
                 if (items.length === 0) {
@@ -580,6 +581,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     savedGrid.appendChild(card);
                 });
+            })
+            .catch(err => {
+                const waiting = savedGrid.querySelector('.insights-skeleton');
+                if (waiting) waiting.remove();
+                Insights.toast(Insights.explain(err, 'Could not load your saved thumbnails.'), 'error');
             });
     }
 

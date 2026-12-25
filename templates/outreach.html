@@ -445,7 +445,7 @@
         <h2 class="offcanvas-title h5" id="leadDrawerTitle">Lead</h2>
         <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
     </div>
-    <div class="offcanvas-body" id="leadDrawerBody"><p class="text-muted">Loading…</p></div>
+    <div class="offcanvas-body" id="leadDrawerBody"></div>
 </div>
 
 {# ───────────────────────────── Import ───────────────────────────── #}
@@ -706,10 +706,16 @@ async function resumeSms() {
 let drawer = null;
 async function openLead(id) {
     const body = document.getElementById('leadDrawerBody');
-    body.replaceChildren(el('p', {class: 'text-muted'}, 'Loading…'));
+    Insights.skeleton(body, 'lines', {count: 9, label: 'Loading the lead'});
     if (!drawer) drawer = new bootstrap.Offcanvas(document.getElementById('leadDrawer'));
     drawer.show();
-    const resp = await fetch('/outreach/leads/' + id);
+    let resp;
+    try {
+        resp = await fetch('/outreach/leads/' + id);
+    } catch (e) {
+        body.replaceChildren(el('p', {class: 'text-danger'}, Insights.explain(e, 'Could not load the lead.')));
+        return;
+    }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) { body.replaceChildren(el('p', {class: 'text-danger'}, data.error || 'Could not load the lead.')); return; }
     renderLead(data);

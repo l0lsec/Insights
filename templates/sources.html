@@ -240,13 +240,7 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
-                <div id="sourceDetailsContent">
-                    <div class="text-center py-4">
-                        <div class="spinner-border text-primary" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                    </div>
-                </div>
+                <div id="sourceDetailsContent"></div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
@@ -302,13 +296,7 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
-                <div id="sourcePostsContent">
-                    <div class="text-center py-4">
-                        <div class="spinner-border text-primary" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                    </div>
-                </div>
+                <div id="sourcePostsContent"></div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
@@ -337,13 +325,7 @@ function viewSourcePosts(sourceId) {
 
     generateBtn.href = "{{ url_for('compose_page') }}?source_id=" + sourceId;
 
-    contentDiv.innerHTML = `
-        <div class="text-center py-4">
-            <div class="spinner-border text-primary" role="status">
-                <span class="visually-hidden">Loading...</span>
-            </div>
-        </div>
-    `;
+    Insights.skeleton(contentDiv, 'lines', { count: 7 });
 
     modal.show();
 
@@ -683,13 +665,7 @@ function viewSourceDetails(sourceId) {
     reextractBtn.innerHTML = '🔄 Re-extract';
     
     // Show loading state
-    contentDiv.innerHTML = `
-        <div class="text-center py-4">
-            <div class="spinner-border text-primary" role="status">
-                <span class="visually-hidden">Loading...</span>
-            </div>
-        </div>
-    `;
+    Insights.skeleton(contentDiv, 'lines', { count: 7 });
     
     generateBtn.href = "{{ url_for('compose_page') }}?source_id=" + sourceId;
     

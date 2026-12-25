@@ -7,6 +7,8 @@ One section per claim, picked by argument, each printing its own token:
     generate  Generate lists the steps the server is really on, to its owner only
     bulk      a run over many posts counts, stops when told, and says what failed
     fields    addresses, times and lengths are checked as they are typed
+    skeletons what loads late shows its shape, and a failure takes its place
+    drafts    Generate starts small, says the total, and remembers the last choice
 
 The model and the platforms are answered from this file; nothing is fetched,
 posted or billed. Page functions are lifted from the rendered pages and run under
@@ -262,9 +264,111 @@ def section_fields():
     print(f"fields: {found} address fields and every schedule dialog check themselves; each card counts against its tightest limit")
 
 
+# ── skeletons ───────────────────────────────────────────────────────────────
+
+def section_skeletons():
+    used = {}
+    for path in glob.glob(os.path.join(TEMPLATES, "**", "*.html"), recursive=True):
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        name = os.path.relpath(path, TEMPLATES)
+        words = re.findall(r">\s*(?:Loading|Searching|Estimating)[^<`']*(?:\.\.\.|…)\s*<", text)
+        check(not words, f"{name}: an area that says {words[0].strip('<> ') if words else ''!r} should call Insights.skeleton")
+        for function, _line, body in page_functions(text):
+            if "Insights.skeleton(" in body:
+                used.setdefault(name, []).append(function)
+                check(re.search(r"catch|await api\(|\bapi\(|loadConversation\(", body), f"{name}: {function} has no failure path, so its skeleton could stay for ever")
+    check({"compose.html", "article.html", "schedule.html", "inbox.html", "outreach.html", "briefs.html", "library.html",
+           "sources.html", "thumbnails.html", "graphic_editor.html"} <= set(used), f"a page lost its skeletons: {sorted(used)}")
+
+    # Loading more posts: two grey cards at the end, gone whichever way it ends.
+    _database, _client, source, _ids = pages()
+    out = run_node(f"""{lift(source['compose'], 'loadPostsBatch')}
+let on = 0; const marks = [];
+Insights.skeleton = (box, shape, o) => {{ on++; marks.push([shape, o.append]); return {{ remove() {{ on--; }} }}; }};
+let autoLoadPaused = false, renderedFilterSignature = '{{}}';
+const loadMoreControls = () => ({{ more: {{ dataset: {{ offset: '20' }} }} }}), currentPostFilters = () => ({{}}), postFilterQuery = () => '', initLoadedPosts = () => {{}};
+node('posts-container').insertAdjacentHTML = () => {{ marks.push('while landing: ' + on); }};
+const seen = [];
+""" + """
+reply = { success: true, html: '<div></div>' };
+await loadPostsBatch(20).catch(e => seen.push(String(e))); seen.push(on);
+offline = true; await loadPostsBatch(20).catch(e => seen.push(String(e))); seen.push(on, autoLoadPaused);
+console.log(JSON.stringify({ marks, seen }));""")
+    check(out == {"marks": [["cards", True], "while landing: 0", ["cards", True]], "seen": [0, 0, True]}, f"load more: {out}")
+    print(f"skeletons: {sum(map(len, used.values()))} loaders on {len(used)} pages show the shape, and each has a failure path")
+
+
+# ── drafts ──────────────────────────────────────────────────────────────────
+
+def section_drafts():
+    from _accounts_gate import install_fake_clients, isolated_app
+    _dir, database, web, publisher, client = isolated_app()
+    install_fake_clients(publisher, web)
+    article = database.add_article(None, "Topic", "blog", "Body")
+    urls = ("/compose", f"/article/{article}")
+
+    def starts(url):
+        html = client.get(url).get_data(as_text=True)
+        group = html[html.index('id="platform-checkboxes"'):html.index('id="posts-per-platform"')]
+        ticked = re.findall(r'<input[^>]*value="(\w+)"[^>]*\bchecked\b', group)
+        tiles = re.findall(r'platform-checkbox-box selected" data-platform="(\w+)"', group)
+        check(url != "/compose" or tiles == ticked, f"{url}: the tiles look {tiles} but {ticked} are ticked")
+        return sorted(ticked), int(re.search(r'id="posts-per-platform" value="(\d+)"', html).group(1)), html
+
+    for url in urls:
+        check(starts(url)[:2] == (["facebook", "linkedin", "threads", "twitter"], 3), f"{url}, nothing connected: {starts(url)[:2]}")
+    connect(database, "linkedin", "li", "Work")
+    connect(database, "instagram", "ig", "Me")
+    for url in urls:
+        ticked, count, html = starts(url)
+        check((ticked, count) == (["linkedin"], 3), f"{url}: only what can post, and Instagram is never assumed: {ticked} {count}")
+        check("draft-picker.js" in html and "DraftPicker.start(" in html and "DraftPicker.remember(" in html, f"{url} does not say or keep the total")
+    check(client.get("/static/draft-picker.js").status_code == 200, "the picker is not served")
+
+    picker = os.path.join(os.path.dirname(TEMPLATES), "static", "draft-picker.js")
+    with open(picker, encoding="utf-8") as handle:
+        code = handle.read()
+    out = run_node("""
+const store = {}, names = ['linkedin', 'threads', 'twitter', 'facebook', 'instagram'];
+const visit = (ticks, count, max) => {
+  const on = {}, tiles = {}, boxes = names.map(value => ({ value, checked: ticks.includes(value), closest: () => ({ classList: { toggle: (_c, v) => { tiles[value] = v; } } }) }));
+  const input = { value: String(count), min: '1', max: String(max || 10), addEventListener: (t, f) => { on.count = f; } };
+  const group = { addEventListener: (t, f) => { on.ticks = f; } }, button = {}, total = {};
+  const win = { document: { querySelectorAll: () => boxes, getElementById: id => id === 'posts-per-platform' ? input : group },
+                localStorage: { getItem: k => k in store ? store[k] : null, setItem: (k, v) => { store[k] = v; } } };
+  new Function('window', CODE)(win);
+  win.DraftPicker.start({ kind: 'compose', button, total });
+  return { boxes, input, on, tiles, win, say: () => [button.textContent.slice(2), total.textContent] };
+};
+const seen = {};
+let v = visit(['linkedin', 'threads', 'twitter', 'facebook'], 3); seen.first = v.say();
+v.boxes[1].checked = v.boxes[3].checked = false; v.on.ticks(); v.input.value = '10'; v.on.count(); seen.changed = v.say();
+v = visit(['linkedin', 'threads', 'twitter', 'facebook'], 3); seen.unused = v.say();
+v.boxes[1].checked = v.boxes[3].checked = false; v.input.value = '10'; v.win.DraftPicker.remember();
+v = visit(['linkedin', 'threads', 'twitter', 'facebook'], 3); seen.next = v.say(); seen.tiles = v.tiles;
+v.boxes.forEach(b => { b.checked = b.value === 'instagram'; }); v.win.DraftPicker.remember({ count: false });
+v = visit(['linkedin'], 3); seen.byHand = v.say(); v = visit(['linkedin'], 3, 5); seen.capped = v.input.value;
+v.boxes.forEach(b => { b.checked = false; }); v.on.ticks(); seen.none = v.say(); v.win.DraftPicker.remember(); seen.kept = store['insights-drafts:compose'];
+v.boxes[0].checked = true; v.input.value = '99'; v.on.count(); seen.tooMany = v.say(); v.input.value = '1'; v.on.count(); seen.one = v.say();
+store['insights-drafts:compose'] = '{broken'; seen.broken = visit(['linkedin'], 3).say();
+store['insights-drafts:compose'] = '{"platforms":["myspace"],"count":-4}'; seen.old = visit(['linkedin'], 3).say();
+console.log(JSON.stringify(seen));""".replace("CODE", json.dumps(code)))
+    check(out["first"] == ["Generate 12 drafts", "3 each for LinkedIn, Threads, X and Facebook."], f"{out['first']}")
+    check(out["changed"] == ["Generate 20 drafts", "10 each for LinkedIn and X."], f"the total must follow every change: {out['changed']}")
+    check(out["unused"] == out["first"], "looking around must not change where it starts; only making drafts does")
+    check(out["next"] == out["changed"] and out["tiles"] == {"linkedin": True, "threads": False, "twitter": True, "facebook": False, "instagram": False}, f"{out['next']} {out['tiles']}")
+    check(out["byHand"] == ["Generate 10 drafts", "10 for Instagram."] and out["capped"] == 5, f"a post by hand keeps the count: {out['byHand']} {out['capped']}")
+    check(out["none"] == ["Generate drafts", "Tick at least one platform."] and "instagram" in out["kept"], f"{out['none']} {out['kept']}")
+    check(out["tooMany"] == ["Generate drafts", ""] and out["one"] == ["Generate 1 draft", "1 for LinkedIn."], f"{out['tooMany']} {out['one']}")
+    check(out["broken"] == out["old"] == ["Generate 3 drafts", "3 for LinkedIn."], f"a damaged memory must be ignored: {out['broken']} {out['old']}")
+    print("drafts: 3 for each connected platform to begin with, the total on the button, and the last set that was made after that")
+
+
 SECTIONS = {"buttons": (section_buttons, "FEEDBACK_BUTTONS_OK"), "undone": (section_undone, "FEEDBACK_UNDONE_OK"),
             "generate": (section_generate, "FEEDBACK_GENERATE_OK"), "bulk": (section_bulk, "FEEDBACK_BULK_OK"),
-            "fields": (section_fields, "FEEDBACK_FIELDS_OK")}
+            "fields": (section_fields, "FEEDBACK_FIELDS_OK"), "skeletons": (section_skeletons, "FEEDBACK_SKELETONS_OK"),
+            "drafts": (section_drafts, "FEEDBACK_DRAFTS_OK")}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in SECTIONS:

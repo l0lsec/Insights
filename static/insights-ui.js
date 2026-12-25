@@ -17,6 +17,7 @@
  *   saving     a field that saves itself says so, beside it (law 6)
  *   progress   many things one after another: which one, how many are left, and Stop (laws 6, 20)
  *   follow     one long job: the steps it is really on, and how long the last one took (law 6)
+ *   skeleton   the shape of what is coming, while it loads (laws 6, 12)
  *   check      a wrong value is explained when the field is left, not after Save (laws 14, 15)
  *
  * scripts/check_ux.py runs this file under node (mode "behavior") and fails if
@@ -737,6 +738,56 @@
         };
     }
 
+    /* ---------------------------------------------------------- skeleton */
+
+    // How many of each shape, and the parts one is drawn from.
+    var SHAPES = {
+        lines: { count: 4, parts: ['line'] },
+        word: { count: 1, parts: ['line'] },
+        tiles: { count: 8, parts: ['tile'] },
+        rows: { count: 5, parts: ['dot', 'line', 'line short'] },
+        chat: { count: 5, parts: ['bubble'] },
+        cards: { count: 2, parts: ['line short', 'line', 'line', 'line half'] }
+    };
+
+    /**
+     * Insights.skeleton(box, 'tiles', {label: 'Loading images'}) -> {remove()}
+     *   shape   lines | word | tiles | rows | chat | cards: the one that looks most
+     *           like what will replace it, so the page does not jump when it lands
+     *   count   how many, when the usual number is wrong
+     *   ratio   for tiles in a box that is a grid already: they take its columns, in
+     *           this shape ('16 / 9')
+     *   append  add it after what is there (more of a list) instead of replacing it
+     * For an area that is empty until something loads. The room is taken at once
+     * and the grey shapes fade in only after a moment, so a quick answer does not
+     * flash. Writing the box's new content removes it; on a failure say what went
+     * wrong in its place, or it will wait for ever.
+     */
+    function skeleton(box, shape, opts) {
+        if (!box) return { remove: function () {} };
+        opts = opts || {};
+        var kind = SHAPES[shape] || SHAPES.lines, name = SHAPES[shape] ? shape : 'lines';
+        var inline = name === 'word';
+        var piece = inline ? 'span' : 'div';
+        var item = make(box.tagName === 'UL' || box.tagName === 'OL' ? 'li' : piece, 'insights-skeleton insights-skeleton-' + name);
+        if (opts.ratio) item.className += ' insights-skeleton-grid';
+        item.setAttribute('role', 'status');
+        item.appendChild(make('span', 'visually-hidden', opts.label || 'Loading'));
+        for (var i = 0; i < (opts.count || kind.count); i++) {
+            var one = make(piece, 'insights-skeleton-one');
+            one.setAttribute('aria-hidden', 'true');
+            kind.parts.forEach(function (part) {
+                var bone = make('span', 'insights-bone ' + part.split(' ').map(function (p) { return 'is-' + p; }).join(' '));
+                if (opts.ratio) bone.setAttribute('style', 'aspect-ratio: ' + opts.ratio);
+                one.appendChild(bone);
+            });
+            item.appendChild(one);
+        }
+        if (!opts.append) box.innerHTML = '';
+        box.appendChild(item);
+        return { remove: function () { if (item.parentNode) item.parentNode.removeChild(item); } };
+    }
+
     /* ------------------------------------------------------------- check */
 
     var CHECKS = {
@@ -886,6 +937,7 @@
         saving: saving,
         progress: progress,
         follow: follow,
+        skeleton: skeleton,
         check: check,
         limit: limit,
         _flushPending: flushPending

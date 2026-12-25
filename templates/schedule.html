@@ -1024,7 +1024,6 @@ th[onclick]:hover {
                     <!-- Library Pane -->
                     <div id="content-library-pane" class="d-none">
                         <div id="content-library-grid" class="d-flex flex-wrap gap-1" style="max-height: 150px; overflow-y: auto;">
-                            <div class="text-muted small">Loading...</div>
                         </div>
                     </div>
                     
@@ -1251,12 +1250,12 @@ function refreshNextSlots() {
     const youtubeSpan = document.getElementById('next-slot-youtube');
 
     // Show loading state
-    if (linkedinSpan) linkedinSpan.innerHTML = '<span class="text-muted">Loading...</span>';
-    if (threadsSpan) threadsSpan.innerHTML = '<span class="text-muted">Loading...</span>';
-    if (facebookSpan) facebookSpan.innerHTML = '<span class="text-muted">Loading...</span>';
-    if (twitterSpan) twitterSpan.innerHTML = '<span class="text-muted">Loading...</span>';
-    if (instagramSpan) instagramSpan.innerHTML = '<span class="text-muted">Loading...</span>';
-    if (youtubeSpan) youtubeSpan.innerHTML = '<span class="text-muted">Loading...</span>';
+    Insights.skeleton(linkedinSpan, 'word', { label: 'Loading the next time' });
+    Insights.skeleton(threadsSpan, 'word', { label: 'Loading the next time' });
+    Insights.skeleton(facebookSpan, 'word', { label: 'Loading the next time' });
+    Insights.skeleton(twitterSpan, 'word', { label: 'Loading the next time' });
+    Insights.skeleton(instagramSpan, 'word', { label: 'Loading the next time' });
+    Insights.skeleton(youtubeSpan, 'word', { label: 'Loading the next time' });
     
     // Fetch LinkedIn next slot
     fetch('/schedule/next-slot?platform=linkedin')
@@ -2819,7 +2818,7 @@ function applyContentImageUrl() {
 
 function loadContentImageLibrary() {
     const grid = document.getElementById('content-library-grid');
-    grid.innerHTML = '<div class="text-muted small">Loading...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Loading images' });
     
     fetch('/compose/list-images')
         .then(response => response.json())

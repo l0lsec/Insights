@@ -381,7 +381,6 @@
                                         <!-- Library Pane -->
                                         <div id="post-library-pane-{{ post.id }}" class="d-none">
                                             <div id="post-library-grid-{{ post.id }}" class="d-flex flex-wrap gap-1" style="max-height: 120px; overflow-y: auto;">
-                                                <div class="text-muted small">Loading...</div>
                                             </div>
                                         </div>
                                         
@@ -451,19 +450,19 @@
                     <label class="form-label fw-bold">Select Platforms</label>
                     <div class="d-flex flex-wrap gap-2" id="platform-checkboxes">
                         <div class="form-check">
-                            <input class="form-check-input" type="checkbox" value="twitter" id="platform-twitter" checked>
+                            <input class="form-check-input" type="checkbox" value="twitter" id="platform-twitter"{{ ' checked' if starts_ticked('twitter') }}>
                             <label class="form-check-label" for="platform-twitter">𝕏 / Twitter</label>
                         </div>
                         <div class="form-check">
-                            <input class="form-check-input" type="checkbox" value="linkedin" id="platform-linkedin" checked>
+                            <input class="form-check-input" type="checkbox" value="linkedin" id="platform-linkedin"{{ ' checked' if starts_ticked('linkedin') }}>
                             <label class="form-check-label" for="platform-linkedin">LinkedIn</label>
                         </div>
                         <div class="form-check">
-                            <input class="form-check-input" type="checkbox" value="facebook" id="platform-facebook" checked>
+                            <input class="form-check-input" type="checkbox" value="facebook" id="platform-facebook"{{ ' checked' if starts_ticked('facebook') }}>
                             <label class="form-check-label" for="platform-facebook">Facebook</label>
                         </div>
                         <div class="form-check">
-                            <input class="form-check-input" type="checkbox" value="threads" id="platform-threads" checked>
+                            <input class="form-check-input" type="checkbox" value="threads" id="platform-threads"{{ ' checked' if starts_ticked('threads') }}>
                             <label class="form-check-label" for="platform-threads">Threads</label>
                         </div>
                         <div class="form-check">
@@ -476,10 +475,10 @@
                     <label class="form-label fw-bold" for="posts-per-platform">Posts per Platform</label>
                     <div class="input-group">
                         <button class="btn btn-outline-secondary" type="button" onclick="adjustPostCount(-1)">−</button>
-                        <input type="number" class="form-control text-center" id="posts-per-platform" value="10" min="1" max="21">
+                        <input type="number" class="form-control text-center" id="posts-per-platform" value="{{ DEFAULT_DRAFTS }}" min="1" max="21" aria-describedby="draft-total">
                         <button class="btn btn-outline-secondary" type="button" onclick="adjustPostCount(1)">+</button>
                     </div>
-                    <small class="text-muted">Generate 1-21 unique posts per platform</small>
+                    <small class="text-muted" id="draft-total" role="status"></small>
                 </div>
             </div>
             
@@ -500,7 +499,7 @@
             </p>
             {% endif %}
             <button type="button" class="btn btn-primary w-100" id="generate-social-btn" onclick="generateSocialCopy()">
-                ✨ Generate & Save New Posts
+                ✨ Generate drafts
             </button>
         </div>
         
@@ -583,7 +582,11 @@
 </style>
 
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="{{ url_for('static', filename='draft-picker.js') }}"></script>
 <script>
+document.addEventListener('DOMContentLoaded', () => DraftPicker.start({
+    kind: 'article', button: document.getElementById('generate-social-btn'), total: document.getElementById('draft-total')
+}));
 document.addEventListener('DOMContentLoaded', function() {
     const rawContent = document.getElementById('article-raw').textContent;
     document.getElementById('article-content').innerHTML = marked.parse(rawContent);
@@ -614,6 +617,8 @@ function adjustPostCount(delta) {
     let value = parseInt(input.value) || 1;
     value = Math.max(1, Math.min(21, value + delta));
     input.value = value;
+    Insights.check(input);
+    DraftPicker.draw();
 }
 
 function generateSocialCopy() {
@@ -630,6 +635,7 @@ function generateSocialCopy() {
         return;
     }
     
+    if (!Insights.check(document.getElementById('posts-per-platform'), {focus: true})) return;
     // Get number of posts per platform
     const postsPerPlatform = parseInt(document.getElementById('posts-per-platform').value) || 1;
     
@@ -670,6 +676,7 @@ function generateSocialCopy() {
             return;
         }
         
+        DraftPicker.remember();
         // Posts are now saved - show success and reload to display them properly
         results.innerHTML = `
             <div class="alert alert-success">
@@ -2761,7 +2768,7 @@ function loadImageLibrary(context, postId = null) {
         return;
     }
     
-    grid.innerHTML = '<div class="text-muted small">Loading images...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Loading images' });
     
     fetch('/compose/list-images')
         .then(response => response.json())
@@ -2817,7 +2824,7 @@ function autoSearchStockImages(postId) {
     const searchInput = document.getElementById(`post-stock-search-${postId}`);
     const postContent = document.getElementById(`saved-post-${postId}`)?.textContent || '';
     
-    grid.innerHTML = '<div class="text-muted small">🔍 Searching for images...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Searching for images' });
     
     // Extract keywords from post content (first few words)
     const keywords = postContent.split(/\s+/).slice(0, 5).join(' ').replace(/[^\w\s]/g, '');
@@ -2859,7 +2866,7 @@ function searchStockImages(postId) {
         return;
     }
     
-    grid.innerHTML = '<div class="text-muted small">🔍 Searching...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Searching for images' });
     
     fetch(`/compose/stock-images/search?q=${encodeURIComponent(query)}&count=8`)
         .then(response => response.json())
@@ -3128,7 +3135,7 @@ function previewBulkAddImageUrl() {
 
 function loadBulkAddImageLibrary() {
     const grid = document.getElementById('bulk-add-library-grid');
-    grid.innerHTML = '<div class="text-muted small">Loading...</div>';
+    Insights.skeleton(grid, 'tiles', { label: 'Loading images' });
     
     fetch('/compose/list-images')
         .then(response => response.json())
@@ -3468,7 +3475,6 @@ function updateBulkImageCounts() {
                 <!-- Library Pane -->
                 <div id="bulk-add-library-pane" class="d-none">
                     <div id="bulk-add-library-grid" class="d-flex flex-wrap gap-2" style="max-height: 200px; overflow-y: auto;">
-                        <div class="text-muted small">Loading...</div>
                     </div>
                 </div>
                 

@@ -370,6 +370,37 @@
             padding: 0 .5rem; border-radius: 999px; font-size: .75rem; line-height: 1.5rem;
             background: var(--surface); color: var(--text); border: 1px solid var(--line);
         }
+        /* The shape of what is loading (Insights.skeleton). Room at once, grey after a moment. */
+        .insights-skeleton { flex: 1 1 100%; width: 100%; list-style: none; }
+        .insights-skeleton-one { display: block; animation: insights-appear .25s .15s both; }
+        .insights-bone {
+            display: block; border-radius: 6px; background: var(--line);
+            background-image: linear-gradient(90deg, transparent 0, rgba(255, 255, 255, .65) 50%, transparent 100%);
+            background-size: 50% 100%; background-repeat: no-repeat; background-position: -60% 0;
+            animation: insights-sheen 1.4s ease-in-out infinite;
+        }
+        .insights-bone.is-line { height: .8rem; margin: .45rem 0; }
+        .insights-bone.is-short { width: 35%; }
+        .insights-bone.is-half { width: 60%; }
+        .insights-skeleton-lines .insights-skeleton-one:nth-child(3n) .is-line { width: 85%; }
+        .insights-skeleton-lines .insights-skeleton-one:last-child .is-line { width: 55%; }
+        .insights-skeleton-word { display: inline-block; width: 9rem; max-width: 100%; vertical-align: middle; }
+        .insights-skeleton-word .is-line { margin: 0; }
+        .insights-skeleton-tiles { display: flex; flex-wrap: wrap; gap: .5rem; }
+        .insights-bone.is-tile { width: 60px; height: 60px; }
+        .insights-skeleton-grid { display: contents; }
+        .insights-skeleton-grid .is-tile { width: 100%; height: auto; }
+        .insights-skeleton-rows .insights-skeleton-one { display: grid; grid-template-columns: 2.5rem 1fr; column-gap: .75rem; padding: .6rem .75rem; }
+        .insights-bone.is-dot { width: 2.5rem; height: 2.5rem; border-radius: 50%; grid-row: 1 / span 2; align-self: center; }
+        .insights-skeleton-rows .is-line { margin: .25rem 0; }
+        .insights-skeleton-chat { display: flex; flex-direction: column; gap: .75rem; }
+        .insights-bone.is-bubble { width: 55%; height: 2.6rem; border-radius: 14px; }
+        .insights-skeleton-chat .insights-skeleton-one:nth-child(odd) .is-bubble { margin-left: auto; width: 42%; }
+        .insights-skeleton-cards { margin-top: 1rem; }
+        .insights-skeleton-cards .insights-skeleton-one { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; margin-bottom: 1rem; }
+        @keyframes insights-appear { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes insights-sheen { to { background-position: 160% 0; } }
+        @media (prefers-reduced-motion: reduce) { .insights-bone { background-image: none; animation: none; } }
         .insights-steps { list-style: none; margin: 0; padding: 0; text-align: left; }
         .insights-steps li { display: flex; align-items: center; gap: .6rem; padding: .2rem 0; }
         .insights-steps .is-now { font-weight: 600; }

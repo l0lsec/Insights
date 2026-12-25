@@ -393,6 +393,8 @@
 
     async function loadList() {
         state.loadingList = true;
+        // Only the first time: after that the list on screen is better than a grey one.
+        if (!$('conversation-list').firstElementChild) Insights.skeleton($('conversation-list'), 'rows', { label: 'Loading conversations' });
         var res = await api(listUrl());
         state.loadingList = false;
         var list = $('conversation-list');
@@ -509,7 +511,7 @@
         $('inbox-shell').classList.add('show-thread');
         $('thread-empty').classList.add('d-none');
         $('thread-view').classList.remove('d-none');
-        $('thread').innerHTML = '<p class="text-muted small">Loading the conversation...</p>';
+        Insights.skeleton($('thread'), 'chat', { label: 'Loading the conversation' });
         loadConversation(id, {});
     }
 

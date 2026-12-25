@@ -367,13 +367,14 @@ async function findPhotos() {
     const turn = ++asked;
     const note = document.getElementById('library-note'), box = document.getElementById('library-files');
     note.textContent = 'Looking…';
+    if (!box.firstElementChild) Insights.skeleton(box, 'tiles', { count: 9, ratio: '1', label: 'Loading pictures' });
     let found;
     try {
         const res = await fetch('{{ url_for("graphic_library") }}?q=' + encodeURIComponent(document.getElementById('library-q').value));
         if (!res.ok) throw res;
         found = await res.json();
     } catch (error) {
-        if (turn === asked) note.textContent = Insights.explain(error, 'Could not search the library.');
+        if (turn === asked) { box.replaceChildren(); note.textContent = Insights.explain(error, 'Could not search the library.'); }
         return;
     }
     if (turn !== asked) return;

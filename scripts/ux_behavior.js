@@ -559,6 +559,24 @@ const buttonByText = (root, text) => { let hit = null; root.walk(n => { if (!hit
     i.value = '5'; i.dispatch('input'); ok(!noteOf(i) && w.I.check(i) === true, 'the message outlived the mistake');
   });
 
+  await test('skeleton_takes_the_shape_and_leaves_when_replaced', async () => {
+    const w = world(), box = w.document.createElement('div'); w.document.body.appendChild(box);
+    box.innerHTML = 'old';
+    w.I.skeleton(box, 'tiles', { label: 'Loading images', count: 3 });
+    const status = box.childNodes[0], hidden = [];
+    ok(box.childNodes.length === 1 && status.getAttribute('role') === 'status' && box.textContent === 'Loading images', `what is read aloud: ${box.textContent}`);
+    ok(box.querySelectorAll('.is-tile').length === 3, 'not the number of tiles asked for');
+    status.childNodes.slice(1).forEach(n => hidden.push(n.getAttribute('aria-hidden'))); ok(hidden.join() === 'true,true,true', 'the grey shapes are read aloud');
+    box.innerHTML = 'the pictures'; ok(!box.querySelector('.insights-skeleton'), 'it outlived the content');
+    const more = w.I.skeleton(box, 'cards', { append: true });
+    ok(/the pictures/.test(box.textContent) && box.querySelector('.insights-skeleton'), 'append lost what was there');
+    more.remove(); more.remove(); ok(box.textContent === 'the pictures', 'remove left something');
+    const list = w.document.createElement('ul'), word = w.document.createElement('span');
+    w.I.skeleton(list, 'rows'); ok(list.childNodes[0].tagName === 'LI', 'a list may only hold items');
+    w.I.skeleton(word, 'word'); ok(word.childNodes[0].tagName === 'SPAN' && word.childNodes[0].childNodes[1].tagName === 'SPAN', 'a block inside a line of text');
+    w.I.skeleton(null, 'tiles').remove(); w.I.skeleton(box, 'nonsense'); ok(box.querySelector('.insights-skeleton-lines'), 'an unknown shape drew nothing');
+  });
+
   await test('limit_counts_what_would_be_cut', async () => {
     const w = world(), i = field(w, { 'data-limit': '5', 'data-limit-name': 'X' }, 'abc');
     w.document.fire('input', i); ok(noteOf(i) === '3 of 5 characters (X)', noteOf(i));

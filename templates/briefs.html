@@ -269,7 +269,7 @@
         <h5 class="modal-title">Run history</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
-      <div class="modal-body" id="runsBody"><div class="text-muted">Loading…</div></div>
+      <div class="modal-body" id="runsBody"></div>
     </div>
   </div>
 </div>
@@ -439,10 +439,22 @@ async function deleteBrief(id) {
 }
 
 async function showRuns(id) {
-    document.getElementById('runsBody').innerHTML = '<div class="text-muted">Loading…</div>';
+    const body = document.getElementById('runsBody');
+    Insights.skeleton(body, 'lines', {count: 6, label: 'Loading the runs'});
     runsModal.show();
-    const resp = await fetch(`/briefs/${id}/runs`);
-    const data = await resp.json();
+    let data;
+    try {
+        const resp = await fetch(`/briefs/${id}/runs`);
+        if (!resp.ok) throw resp;
+        data = await resp.json();
+    } catch (e) {
+        body.innerHTML = '';
+        const note = document.createElement('div');
+        note.className = 'text-danger';
+        note.textContent = Insights.explain(e, 'Could not load the run history.');
+        body.appendChild(note);
+        return;
+    }
     const runs = data.runs || [];
     if (!runs.length) { document.getElementById('runsBody').innerHTML = '<div class="text-muted">No runs yet.</div>'; return; }
     let html = '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Started</th><th>Trigger</th><th>Status</th><th>Posts</th><th>Articles</th><th>Cost</th></tr></thead><tbody>';

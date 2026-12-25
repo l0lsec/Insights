@@ -439,7 +439,7 @@ function toggleCategory(name, active, box) {
 
 async function loadEstimate() {
     const box = document.getElementById('estimate');
-    box.textContent = 'Estimating…';
+    Insights.skeleton(box, 'lines', {label: 'Working out the estimate'});
     const cap = document.getElementById('capMb').value;
     const n = document.getElementById('maxSamples').value;
     const q = new URLSearchParams({max_sample_mb: cap, max_samples: n,
@@ -449,8 +449,14 @@ async function loadEstimate() {
     const yt = document.getElementById('yearTo').value;
     if (yf) q.set('year_from', yf);
     if (yt) q.set('year_to', yt);
-    const r = await fetch(`/library/scan/${SCAN_ID}/estimate?` + q.toString());
-    const e = await r.json();
+    let e;
+    try {
+        const r = await fetch(`/library/scan/${SCAN_ID}/estimate?` + q.toString());
+        e = await r.json();
+    } catch (error) {
+        box.textContent = Insights.explain(error, 'Could not work out the estimate.');
+        return;
+    }
     if (e.error) { box.textContent = e.error; return; }
     const warn = e.fits ? '' :
         `<div class="text-danger mt-1">⚠ This exceeds free disk space (${e.free_gb} GB).
@@ -688,7 +694,7 @@ async function revealFile(id, btn) {
 
 async function browse(filters) {
     const box = document.getElementById('browseResults');
-    box.innerHTML = '<span class="text-muted small">Loading…</span>';
+    Insights.skeleton(box, 'rows', {count: 6, label: 'Loading files'});
     box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
     const p = new URLSearchParams(filters);
     let d;

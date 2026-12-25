@@ -33,6 +33,7 @@ the answers and the assertions stay exactly as they were:
     nextHour, check   -> the real ones
     saving(el, work)  -> work
     progress(o)       -> counts steps; stubs.progress(o, p) on close, if given
+    skeleton(box, s)  -> writes '[s]' into the box
     follow(box, o)    -> stubs.follow(o, worked) at the end, if given
     explain           -> the real one, read from static/insights-ui.js, so a harness
                          asserts the copy users actually see
@@ -83,6 +84,10 @@ const makeInsights = (() => {
       nextHour: () => realUi.nextHour(),
       check: (input) => realUi.check(input),
       limit() {},
+      skeleton(box, shape, o) {
+        if (box && !(o && o.append)) box.innerHTML = '[' + shape + ']';
+        return { remove() {} };
+      },
       saving: (field, work) => work,
       progress(o) {
         const p = { stopped: false, steps: 0, step() { p.steps++; }, close() { if (typeof stubs.progress === 'function') stubs.progress(o, p); } };

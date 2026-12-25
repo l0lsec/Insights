@@ -2904,8 +2904,8 @@ def generate_article_social(article_id: int):
     if not platforms:
         platforms = ["twitter", "linkedin", "facebook", "threads"]
     
-    # Get number of posts per platform (default to 10, max 21)
-    posts_per_platform = request.form.get('posts_per_platform', 10, type=int)
+    # Get number of posts per platform (max 21)
+    posts_per_platform = request.form.get('posts_per_platform', DEFAULT_DRAFTS, type=int)
     posts_per_platform = max(1, min(posts_per_platform, 21))
     
     # Get optional extra context for the prompt
@@ -7659,6 +7659,21 @@ def _inject_publish_targets():
             'CONNECTED_PLATFORMS': _connected_platforms()}
 
 
+# Drafts per platform before anyone has chosen a number. Every platform ticked
+# multiplies it, so it is kept small; the page then remembers what was used last.
+DEFAULT_DRAFTS = 3
+
+
+@app.context_processor
+def _inject_draft_defaults():
+    """What Generate starts with in a browser that has not been used for it: the
+    platforms that can post right now, or all the usual ones when none can yet."""
+    def starts_ticked(platform: str) -> bool:
+        usual = {'linkedin', 'threads', 'twitter', 'facebook'}
+        return platform in (usual & set(_connected_platforms()) or usual)
+    return {"DEFAULT_DRAFTS": DEFAULT_DRAFTS, "starts_ticked": starts_ticked}
+
+
 def _post_limit(platforms) -> dict:
     """The shortest limit among these platforms, as {limit, name}. Publishing cuts
     the text there, so the editors say so while it is typed."""
@@ -8854,7 +8869,7 @@ def compose_generate():
     content = request.form.get('content', '').strip()
     platforms = request.form.getlist('platforms')
     tone = request.form.get('tone', 'professional')
-    posts_per_platform = request.form.get('posts_per_platform', 10, type=int)
+    posts_per_platform = request.form.get('posts_per_platform', DEFAULT_DRAFTS, type=int)
     extra_context = request.form.get('extra_context', '').strip() or None
     topic = request.form.get('topic', '').strip() or None
     image_url = request.form.get('image_url', '').strip() or None
@@ -13181,7 +13196,7 @@ def compose_generate_from_source():
     source_id = request.form.get('source_id', type=int)
     platforms = request.form.getlist('platforms')
     tone = request.form.get('tone', 'professional')
-    posts_per_platform = request.form.get('posts_per_platform', 10, type=int)
+    posts_per_platform = request.form.get('posts_per_platform', DEFAULT_DRAFTS, type=int)
     extra_context = request.form.get('extra_context', '').strip() or None
     image_url = request.form.get('image_url', '').strip() or None
     ai_provider, ai_model, use_local = _parse_ai_provider(request.form)

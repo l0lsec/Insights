@@ -170,13 +170,14 @@ if (form) {
         const find = async () => {
             const turn = ++asked, say = document.getElementById('library-note'), files = document.getElementById('library-files');
             say.textContent = 'Looking…';
+            if (!files.firstElementChild) Insights.skeleton(files, 'tiles', { ratio: '4 / 3', label: 'Loading videos' });
             let found;
             try {
                 const res = await fetch('{{ url_for("video_library") }}?q=' + encodeURIComponent(q.value));
                 if (!res.ok) throw res;
                 found = await res.json();
             } catch (error) {
-                if (turn === asked) say.textContent = Insights.explain(error, 'Could not search the library.');
+                if (turn === asked) { files.replaceChildren(); say.textContent = Insights.explain(error, 'Could not search the library.'); }
                 return;
             }
             if (turn !== asked) return;

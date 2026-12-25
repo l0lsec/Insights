@@ -284,6 +284,7 @@ const showToast = (m, t) => toasts.push([t, m]);
 const alert = (m) => alerts.push(m);
 const confirm = () => true;
 const Insights = makeInsights({ alert, confirm, showToast });
+const DraftPicker = { remember() {} };  // static/draft-picker.js; check_feedback.py drafts covers it
 const platformCharLimits = { linkedin: 3000, threads: 500, twitter: 280, facebook: 5000, instagram: 2200 };
 const PLATFORM_LABELS = { linkedin: 'LinkedIn', threads: 'Threads', twitter: 'X', facebook: 'Facebook', instagram: 'Instagram' };
 const counts = [];
