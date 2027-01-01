@@ -845,6 +845,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         _init_results_tables(conn)
         _init_plan_tables(conn)
         _init_video_tables(conn)
+        _init_assistant_tables(conn)
         _init_handoff_table(conn)
         _init_graphics_columns(conn)
         conn.commit()
@@ -9089,3 +9090,309 @@ def find_clip_by_video_url(video_url: str, db_path: str = DB_PATH) -> Optional[d
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM video_clips WHERE video_url = ? ORDER BY id DESC LIMIT 1", (video_url,)).fetchone()
     return dict(row) if row else None
+
+
+# =============================================================================
+# Publishing once, and the assistant's switches (see docs/mcp/PLAN.md)
+# =============================================================================
+#
+# A target is one piece of saved copy on one account. It is claimed here before
+# the platform is called, so a second press, a retry after no answer and the
+# schedule worker cannot send the same post twice. started_at is local time,
+# like scheduled_posts.scheduled_for, because the daily ceiling counts local days.
+
+ASSISTANT_SWITCHES = ("can_schedule", "can_publish", "paused")
+ASSISTANT_DAILY_CAP = 20
+PUBLISH_STALE_HOURS = 3         # longer than any upload takes: the process that held it is gone
+UNCONFIRMED_NOTE = ("Insights never heard back about this one, so it may already be posted. "
+                    "Look on {platform} before you try again.")
+
+
+_SHOWN_AS = {"twitter": "X", "linkedin": "LinkedIn"}
+
+
+def _init_assistant_tables(conn) -> None:
+    """Create the publish claims, the previews and the settings. Safe to repeat."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS publish_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            account_id INTEGER,
+            standalone_post_id INTEGER,
+            social_post_id INTEGER,
+            article_id INTEGER,
+            scheduled_post_id INTEGER,
+            actor TEXT NOT NULL,
+            preview_code TEXT,
+            state TEXT NOT NULL DEFAULT 'begun',
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            permalink TEXT,
+            error TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_publish_attempts_target ON publish_attempts (target, state)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS assistant_previews (
+            code TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            used_at REAL,
+            outcome TEXT
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS assistant_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            user_id INTEGER,
+            can_schedule INTEGER NOT NULL DEFAULT 1,
+            can_publish INTEGER NOT NULL DEFAULT 1,
+            paused INTEGER NOT NULL DEFAULT 0,
+            daily_cap INTEGER NOT NULL DEFAULT {ASSISTANT_DAILY_CAP},
+            last_seen TEXT,
+            last_client TEXT
+        )
+        """
+    )
+    conn.execute("INSERT OR IGNORE INTO assistant_settings (id) VALUES (1)")
+
+
+def get_assistant_settings(db_path: str = DB_PATH) -> dict:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = dict(conn.execute("SELECT * FROM assistant_settings WHERE id = 1").fetchone())
+    for name in ASSISTANT_SWITCHES:
+        row[name] = bool(row[name])
+    return row
+
+
+def save_assistant_settings(db_path: str = DB_PATH, **fields) -> None:
+    allowed = {*ASSISTANT_SWITCHES, "user_id", "daily_cap", "last_seen", "last_client"}
+    unknown = set(fields) - allowed
+    if unknown or not fields:
+        raise ValueError(f"not an assistant setting: {sorted(unknown)}")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(f"UPDATE assistant_settings SET {', '.join(f'{name} = ?' for name in fields)} WHERE id = 1",
+                     [int(v) if isinstance(v, bool) else v for v in fields.values()])
+        conn.commit()
+
+
+def publish_target(platform: str, account_id, standalone_post_id=None, social_post_id=None, article_id=None) -> str:
+    """What one publish is a publish of: the saved copy, and where it goes."""
+    what = (f"standalone:{standalone_post_id}" if standalone_post_id else
+            f"social:{social_post_id}" if social_post_id else f"article:{article_id}")
+    return f"{what}:{platform}:{account_id or 0}"
+
+
+def _already_out(conn, target, platform, account_id, standalone_post_id, social_post_id, article_id) -> str | None:
+    """'posted', 'unknown' or None: whether this target went out, or may have."""
+    last = conn.execute(
+        "SELECT state FROM publish_attempts WHERE target = ? AND state IN ('posted', 'unknown') "
+        "ORDER BY state = 'posted' DESC, id DESC LIMIT 1", (target,)).fetchone()
+    if last:
+        return last[0]
+    # Posts from before claims were kept are only in the queue's history.
+    column, value = (("standalone_post_id", standalone_post_id) if standalone_post_id else
+                     ("social_post_id", social_post_id) if social_post_id else ("article_id", article_id))
+    extra = " AND post_type = 'article'" if column == "article_id" else ""
+    found = conn.execute(
+        f"SELECT 1 FROM scheduled_posts WHERE {column} = ? AND platform = ? AND status = 'posted' "
+        f"AND COALESCE(account_id, 0) IN (0, ?){extra} LIMIT 1", (value, platform, account_id or 0)).fetchone()
+    return "posted" if found else None
+
+
+def already_out(platform: str, account_id, standalone_post_id=None, social_post_id=None, article_id=None,
+                db_path: str = DB_PATH) -> str | None:
+    target = publish_target(platform, account_id, standalone_post_id, social_post_id, article_id)
+    with sqlite3.connect(db_path) as conn:
+        return _already_out(conn, target, platform, account_id, standalone_post_id, social_post_id, article_id)
+
+
+def _published_today(conn) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM publish_attempts WHERE actor = 'assistant' AND state != 'failed' AND started_at >= ?",
+        (datetime.now().strftime("%Y-%m-%d"),)).fetchone()[0]
+
+
+def assistant_published_today(db_path: str = DB_PATH) -> int:
+    with sqlite3.connect(db_path) as conn:
+        return _published_today(conn)
+
+
+def begin_publish(platform: str, account_id, *, actor: str, standalone_post_id=None, social_post_id=None,
+                  article_id=None, scheduled_post_id=None, seen_status: str | None = None, repeat: bool = True,
+                  preview_code: str | None = None, db_path: str = DB_PATH) -> tuple[int | None, str | None]:
+    """Claim a target before its platform is called: ``(attempt id, why not)``, one of them None.
+
+    Decided in one ``BEGIN IMMEDIATE`` transaction, so two callers can never both
+    be told yes. The reasons are ``running`` (being posted right now), ``gone``
+    (the queue entry is no longer as the caller saw it), ``unknown`` (it may be
+    out already) and ``posted`` (it is), and ``cap`` (the assistant's day is full).
+    ``repeat=False`` is what refuses the last but one: a person may post a thing
+    again, an assistant has to have been told to.
+    """
+    target = publish_target(platform, account_id, standalone_post_id, social_post_id, article_id)
+    now = datetime.now()
+    conn = sqlite3.connect(db_path, isolation_level=None, timeout=30)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+
+        def refuse(reason):
+            conn.execute("ROLLBACK")
+            return None, reason
+
+        conn.execute("UPDATE publish_attempts SET state = 'unknown', finished_at = ? WHERE target = ? "
+                     "AND state = 'begun' AND started_at < ?",
+                     (now.isoformat(timespec="seconds"), target,
+                      (now - timedelta(hours=PUBLISH_STALE_HOURS)).isoformat(timespec="seconds")))
+        if conn.execute("SELECT 1 FROM publish_attempts WHERE target = ? AND state = 'begun'", (target,)).fetchone():
+            return refuse("running")
+        if scheduled_post_id:
+            row = conn.execute("SELECT status FROM scheduled_posts WHERE id = ?", (scheduled_post_id,)).fetchone()
+            if not row or (seen_status and row[0] != seen_status):
+                return refuse("gone")
+            if actor == "schedule":
+                last = conn.execute("SELECT state FROM publish_attempts WHERE scheduled_post_id = ? "
+                                    "ORDER BY id DESC LIMIT 1", (scheduled_post_id,)).fetchone()
+                if last and last[0] == "unknown":
+                    return refuse("unknown")
+        if not repeat:
+            out = _already_out(conn, target, platform, account_id, standalone_post_id, social_post_id, article_id)
+            if out:
+                return refuse(out)
+        if actor == "assistant":
+            cap = conn.execute("SELECT daily_cap FROM assistant_settings WHERE id = 1").fetchone()
+            if cap and _published_today(conn) >= cap[0]:
+                return refuse("cap")
+        cur = conn.execute(
+            "INSERT INTO publish_attempts (target, platform, account_id, standalone_post_id, social_post_id, "
+            "article_id, scheduled_post_id, actor, preview_code, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (target, platform, account_id, standalone_post_id, social_post_id, article_id, scheduled_post_id,
+             actor, preview_code, now.isoformat(timespec="seconds")))
+        conn.execute("COMMIT")
+        return cur.lastrowid, None
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+def finish_publish(attempt_id: int, state: str, permalink: str | None = None, error: str | None = None,
+                   db_path: str = DB_PATH) -> None:
+    """Record what became of a claim: ``posted``, ``failed`` or ``unknown``."""
+    with sqlite3.connect(db_path, timeout=30) as conn:
+        conn.execute("UPDATE publish_attempts SET state = ?, finished_at = ?, permalink = ?, error = ? WHERE id = ?",
+                     (state, datetime.now().isoformat(timespec="seconds"), permalink,
+                      str(error)[:500] if error else None, attempt_id))
+        conn.commit()
+
+
+def recover_publish_attempts(db_path: str = DB_PATH) -> int:
+    """At startup: what was being posted when Insights stopped may or may not be out.
+
+    Nobody can tell from here, so its queue entry is marked failed with that
+    said, instead of being sent again. YouTube is left alone: its uploads keep
+    their own place and continue from it.
+    """
+    with sqlite3.connect(db_path, timeout=30) as conn:
+        rows = conn.execute("SELECT id, platform, scheduled_post_id FROM publish_attempts WHERE state = 'begun'").fetchall()
+        for attempt_id, platform, scheduled_id in rows:
+            state = "failed" if platform == "youtube" else "unknown"
+            conn.execute("UPDATE publish_attempts SET state = ?, finished_at = ?, error = ? WHERE id = ?",
+                         (state, datetime.now().isoformat(timespec="seconds"), "Insights stopped while this was being posted.",
+                          attempt_id))
+            if scheduled_id and state == "unknown":
+                conn.execute("UPDATE scheduled_posts SET status = 'failed', error_message = ? WHERE id = ? AND status = 'pending'",
+                             (UNCONFIRMED_NOTE.format(platform=_SHOWN_AS.get(platform, platform.capitalize())),
+                              scheduled_id))
+        conn.commit()
+    return len(rows)
+
+
+def list_publish_attempts(*, standalone_post_ids=None, preview_code: str | None = None, limit: int = 50,
+                          db_path: str = DB_PATH) -> List[dict]:
+    where, params = ["1=1"], []
+    if standalone_post_ids is not None:
+        ids = list(standalone_post_ids) or [0]
+        where.append(f"standalone_post_id IN ({','.join('?' * len(ids))})")
+        params += ids
+    if preview_code is not None:
+        where.append("preview_code = ?")
+        params.append(preview_code)
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute(
+            f"SELECT * FROM publish_attempts WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?", (*params, limit))]
+
+
+def pending_entry_for(standalone_post_id: int, platform: str, account_id, db_path: str = DB_PATH) -> Optional[int]:
+    """The earliest queue entry waiting to send this very post to this very account."""
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT id FROM scheduled_posts WHERE standalone_post_id = ? AND platform = ? AND status = 'pending' "
+            "AND COALESCE(account_id, 0) IN (0, ?) ORDER BY scheduled_for, id LIMIT 1",
+            (standalone_post_id, platform, account_id or 0)).fetchone()
+    return row[0] if row else None
+
+
+def save_preview(code: str, payload: dict, digest: str, now: float, db_path: str = DB_PATH) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM assistant_previews WHERE created_at < ?", (now - 30 * 86400,))
+        conn.execute("INSERT INTO assistant_previews (code, payload, digest, created_at) VALUES (?, ?, ?, ?)",
+                     (code, json.dumps(payload), digest, now))
+        conn.commit()
+
+
+def get_preview(code: str, db_path: str = DB_PATH) -> Optional[dict]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM assistant_previews WHERE code = ?", (code,)).fetchone()
+    return {**dict(row), "payload": json.loads(row["payload"]),
+            "outcome": json.loads(row["outcome"]) if row["outcome"] else None} if row else None
+
+
+def use_preview(code: str, now: float, db_path: str = DB_PATH) -> bool:
+    """Spend a preview's code. False when it already was."""
+    with sqlite3.connect(db_path, timeout=30) as conn:
+        cur = conn.execute("UPDATE assistant_previews SET used_at = ? WHERE code = ? AND used_at IS NULL", (now, code))
+        conn.commit()
+        return cur.rowcount == 1
+
+
+def finish_preview(code: str, outcome: dict, db_path: str = DB_PATH) -> None:
+    """Keep what a code led to, for whoever asks with it again."""
+    with sqlite3.connect(db_path, timeout=30) as conn:
+        conn.execute("UPDATE assistant_previews SET outcome = ? WHERE code = ?", (json.dumps(outcome), code))
+        conn.commit()
+
+
+def unsettled_publishes(days: int = 7, db_path: str = DB_PATH) -> List[dict]:
+    """Recent publishes nobody heard back about, and nobody has tried again since."""
+    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM publish_attempts a WHERE state = 'unknown' AND started_at >= ? AND NOT EXISTS "
+            "(SELECT 1 FROM publish_attempts b WHERE b.target = a.target AND b.id > a.id) ORDER BY id DESC LIMIT 20", (since,))]
+
+
+def set_schedule_time(scheduled_ids: Iterable[int], scheduled_for: str, pinned: bool, db_path: str = DB_PATH) -> List[int]:
+    """Give waiting entries a time, and say whether it is theirs to keep. Returns the ids that were still waiting."""
+    done = []
+    with sqlite3.connect(db_path) as conn:
+        for scheduled_id in scheduled_ids:
+            cur = conn.execute("UPDATE scheduled_posts SET scheduled_for = ?, pinned = ? WHERE id = ? AND status = 'pending'",
+                               (scheduled_for, 1 if pinned else 0, scheduled_id))
+            if cur.rowcount:
+                done.append(scheduled_id)
+        conn.commit()
+    return done

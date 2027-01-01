@@ -34,7 +34,7 @@ It also works on content you already have. The **Content Library** catalogues a 
 - **Article Refinement** - Iteratively improve generated articles with AI-assisted feedback
 - **Social Media Copy** - Auto-generate platform-optimized posts for LinkedIn, Threads, X/Twitter, Facebook, and Instagram
 - **Provider Choice** - Run text and vision generation through OpenAI (default) or Anthropic Claude by setting `LLM_PROVIDER`
-- **Your Claude or ChatGPT Plan Instead of API Credits** - Run generation through the Claude Code or Codex CLI signed in on this computer (`LLM_PROVIDER=claude-code` / `codex`, or "My subscription" in Compose), or let Claude and Codex write drafts straight into Insights through its MCP server. See [Using your Claude or ChatGPT subscription](#using-your-claude-or-chatgpt-subscription)
+- **Your Claude or ChatGPT Plan Instead of API Credits** - Run generation through the Claude Code or Codex CLI signed in on this computer (`LLM_PROVIDER=claude-code` / `codex`, or "My subscription" in Compose), or connect Claude, Codex or another AI app through the MCP server and have it write, schedule and publish. See [Using your Claude or ChatGPT subscription](#using-your-claude-or-chatgpt-subscription)
 - **Local Model Support** - Optionally route generation through a local Ollama instance (text and vision models) instead of OpenAI
 
 #### Content Library
@@ -318,6 +318,8 @@ All variables can be set in a `.env` file in the project root. See `.env.example
 | `OLLAMA_TEXT_MODEL` | `llama3.2` | Local text model used when generation is routed through Ollama |
 | `OLLAMA_VISION_MODEL` | `llama3.2-vision` | Local vision model used when image inputs are routed through Ollama |
 | `PORT` | `5001` | Port for the Flask web server |
+| `INSIGHTS_NETWORK` | `false` | `true` lets other devices on your home network open Insights. Off, only this computer can. The TikTok page on your phone needs it when you have no public https address |
+| `INSIGHTS_DEBUG` | `false` | `true` restarts on every code change and shows Flask's debugger. For working on Insights itself only |
 | `FLASK_SECRET_KEY` | auto-generated | Secret key for Flask sessions |
 
 ### Content Library
@@ -467,9 +469,11 @@ Still on API keys, because the CLIs have no equivalent: audio transcription thro
 
 **Personal use only.** A plan is for your personal use. Routing other people's requests through your Claude or ChatGPT plan (for example a hosted, multi-user copy of Insights) is outside what those plans allow; use API keys there.
 
-### 2. Claude or Codex writes into Insights (MCP)
+### 2. Your AI app drives Insights (MCP)
 
-`insights_mcp.py` is an MCP server. Connect it to Claude Code, Claude Desktop or Codex and ask, in a chat you are already paying for, for posts: the assistant reads your sources and saves drafts straight into Compose, marked **Claude or Codex**, for you to review. It has six tools:
+`insights_mcp.py` is an MCP server. Connect it to Claude Code, Claude Desktop, Codex or another app that takes local MCP servers, and ask in a chat you are already paying for: the assistant reads your sources, writes drafts, puts them on the schedule and publishes them.
+
+**The easy way:** open **Assistant** in Insights (in the account menu), pick your app, and copy the setup text. It has this computer's real paths in it. **Test connection** checks it.
 
 | Tool | What it does |
 |------|--------------|
@@ -478,8 +482,20 @@ Still on API keys, because the CLIs have no equivalent: audio transcription thro
 | `list_posts` | Existing posts as Compose shows them (one card per copy, with its platforms and whether it is a draft, queued or published) |
 | `save_drafts` | New unused drafts. A post with an em or en dash, an unknown platform or no text is refused, and then nothing from that call is saved |
 | `update_draft` | Rewrite a draft on every platform of its card; refused once it is queued or published |
+| `get_overview` / `list_accounts` | The time and time zone, connected accounts, what is queued, what failed, and what you let the assistant do |
+| `preview_publish`, then `publish_post` | Shows exactly what would go out and where, then posts that and nothing else. A code is good for 15 minutes and dies if the post changes |
+| `get_publish_status` | What became of it, with links |
+| `list_schedule` / `schedule_posts` | The schedule, and putting posts on it at an exact time or the next free slot |
+| `move_scheduled` / `reorder_schedule` / `unschedule` | Changing the schedule. A post taken off stays in Compose |
+| `get_posting_times` / `set_posting_times` | Your weekly posting times and daily limits |
 
-It cannot publish, schedule, queue, delete or read an account token: those stay in the app, behind your click. Point it at the database the app uses with `--db` (or `INSIGHTS_DB`); it refuses to start without one rather than create an empty one.
+The first six work even when Insights is closed. The rest need it open, because Insights does the work: it also has to be open, and the computer awake, when a scheduled post is due. Point the server at the database the app uses with `--db` (or `INSIGHTS_DB`); it refuses to start without one rather than create an empty one.
+
+**You stay in charge.** On the Assistant page you can turn off scheduling or publishing, set how many posts a day it may publish right away (20 to start), or pause everything. No tool can change those switches, delete a post, or read a password or key. Everything it changes is in the activity log under `assistant:`.
+
+**Nothing is posted twice by accident.** A post is claimed before the platform is called, whoever sends it. If a platform never answers, the post is marked as maybe posted, and nothing sends it again until you have looked.
+
+**It works on this computer only.** When Insights starts it writes a key beside the database (`.insights-assistant.json`, readable by you only). The assistant uses it by itself; you never type it. Calls from other computers, through a tunnel or from a web page are refused.
 
 Claude Code (run in this folder, or use `--scope user` to have it everywhere):
 
@@ -510,9 +526,9 @@ command = "/path/to/Insights/venv/bin/python"
 args = ["/path/to/Insights/insights_mcp.py", "--db", "/path/to/Insights/insights.db"]
 ```
 
-Then ask, for example: "Read my latest podcast episode in Insights and save three LinkedIn drafts and five X drafts about it."
+Then ask, for example: "Read my latest podcast episode in Insights, save three LinkedIn drafts about it, and put them on the schedule for Tuesday to Thursday at 9."
 
-Gates: `python scripts/check_subscription_llm.py {claude,codex,routing,status,ui,mcp,docs,registered,nodash}` run offline against fake CLIs (and are in `run_all_gates.py`); `python scripts/live_subscription.py {claude,codex,mcp-claude,mcp-codex}` run the real, signed-in CLIs and use a little of each plan.
+Gates: `python scripts/check_assistant.py <section>` covers the assistant (see the file for the sections). `python scripts/check_subscription_llm.py {claude,codex,routing,status,ui,mcp,docs,registered,nodash}` run offline against fake CLIs (and are in `run_all_gates.py`); `python scripts/live_subscription.py {claude,codex,mcp-claude,mcp-codex}` run the real, signed-in CLIs and use a little of each plan.
 
 ## Usage (CLI)
 
@@ -854,7 +870,8 @@ deleted after a week.
 **A phone hands a video straight to another app only on an https address.** Insights
 looks for one that answers: `PHONE_URL`, then the public address you already use for
 sign-ins or webhooks, such as an ngrok or Cloudflare tunnel. Without one the page works while your phone is on the
-same Wi-Fi as this computer, and there you save the video first and pick it in TikTok.
+same Wi-Fi as this computer, and there you save the video first and pick it in TikTok. That
+needs `INSIGHTS_NETWORK=true` in `.env`, because Insights otherwise answers this computer only.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|

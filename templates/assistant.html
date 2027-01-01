@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+{% block title %}Assistant | Insights{% endblock %}
+{% block header %}Assistant{% endblock %}
+{% block subtitle %}<p class="page-subtitle">Connect the AI app you already use, then ask it to write, schedule and publish for you.</p>{% endblock %}
+
+{# How to connect an LLM app, what it may do, and what it did. The server side is assistant_api.py. #}
+
+{% block content %}
+<style>
+    .as { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.25rem; align-items: start; }
+    .as-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 1.25rem; min-width: 0; }
+    .as-card h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+    .as-card + .as-card { margin-top: 1.25rem; }
+    .as-setup { background: var(--ink-900); color: #E8E4F0; border-radius: var(--radius); padding: .9rem 1rem; margin: 0 0 .75rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+    .as-buttons { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+    .as-switch { display: flex; gap: .9rem; align-items: flex-start; padding: .8rem 0 !important; border-top: 1px solid var(--line); }
+    .as-switch:first-of-type { border-top: 0; }
+    .as-switch .form-check-input { width: 2.6em; height: 1.4em; margin: .15rem 0 0 !important; flex: none; }
+    .as-switch label { display: inline-block; font-weight: 600; cursor: pointer; }
+    .as-switch label:first-child { padding: .45rem 1rem .45rem 0; margin: -.35rem 0; }
+    .as-card .form-select, .as-card .form-control { min-height: var(--target-touch); }
+    .as-list { list-style: none; margin: 0; padding: 0; }
+    .as-list li { display: flex; justify-content: space-between; gap: 1rem; padding: .5rem 0; border-top: 1px solid var(--line); }
+    .as-list li:first-child { border-top: 0; }
+    @media (max-width: 991px) { .as { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="alert alert-warning" id="paused-note" role="status"{% if not settings.paused %} hidden{% endif %}>The assistant is paused. It can look, and change nothing.</div>
+
+<div class="as">
+    <div>
+        <section class="as-card" aria-labelledby="connect">
+            <h2 id="connect">Connect it</h2>
+            {% if several and not mine %}
+            <div class="alert alert-info" id="mine">
+                <p class="mb-2">{% if acting_name %}The assistant works as <strong>{{ acting_name }}</strong>.{% else %}Several people use this Insights, so it has to know whose assistant this is.{% endif %}</p>
+                <button type="button" class="btn btn-outline-primary" id="make-mine">Let it work as me</button>
+            </div>
+            {% endif %}
+            <div class="mb-3">
+                <label class="form-label" for="which">Your AI app</label>
+                <select class="form-select" id="which">
+                    <option value="claude-code">Claude Code</option>
+                    <option value="claude-desktop">Claude Desktop</option>
+                    <option value="codex">Codex</option>
+                    <option value="json">Another app that takes MCP servers</option>
+                </select>
+            </div>
+            {% set how = {
+                'claude-code': 'Run this once in a terminal.',
+                'claude-desktop': 'In Claude Desktop, open Settings, Developer, Edit Config. Add this to the file, then restart Claude Desktop. If the file already lists servers, add only the "insights" part next to them.',
+                'codex': 'Add this to the file ~/.codex/config.toml, then restart Codex.',
+                'json': 'Add a local (stdio) MCP server with this command and these arguments.',
+            } %}
+            {% for app, text in setup.items() %}
+            <div data-for="{{ app }}"{% if not loop.first %} hidden{% endif %}>
+                <p class="mb-2">{{ how[app] }}</p>
+                <pre class="as-setup" data-setup="{{ app }}" tabindex="0">{{ text }}</pre>
+            </div>
+            {% endfor %}
+            <div class="as-buttons">
+                <button type="button" class="btn btn-primary" id="copy">Copy</button>
+                <button type="button" class="btn btn-outline-secondary" id="test">Test connection</button>
+            </div>
+            <p class="form-text mb-0 mt-2" id="seen">{% if last_seen %}Last used by {{ settings.last_client }} on {{ last_seen }}.{% else %}No AI app has used it yet.{% endif %}</p>
+        </section>
+
+        <section class="as-card" aria-labelledby="ask">
+            <h2 id="ask">Then ask it</h2>
+            <ul class="mb-2">
+                <li>"Read my latest episode and save three LinkedIn drafts."</li>
+                <li>"Put those on the schedule for Tuesday to Thursday at 9."</li>
+                <li>"Publish the second one now."</li>
+            </ul>
+            <p class="form-text mb-0">Keep Insights open. It sends what the assistant schedules, and the assistant works through it.</p>
+        </section>
+    </div>
+
+    <div>
+        <section class="as-card" aria-labelledby="may">
+            <h2 id="may">What it may do</h2>
+            <div class="as-switch form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="sw-draft" checked disabled aria-describedby="about-draft">
+                <div><label for="sw-draft">Read and draft</label><div class="form-text" id="about-draft">Always on. Use Pause to stop it.</div></div>
+            </div>
+            {% for name, switch in switches.items() %}
+            <div class="as-switch form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="sw-{{ name }}" data-switch="{{ name }}"{% if settings[name] %} checked{% endif %} aria-describedby="about-{{ name }}">
+                <div><label for="sw-{{ name }}">{{ switch.name }}</label><div class="form-text" id="about-{{ name }}">{{ switch.about }}</div>
+                {% if name == 'can_publish' %}
+                <div class="mt-2">
+                    <label class="form-label small mb-1" for="cap">Most posts a day</label>
+                    <input type="number" class="form-control" id="cap" min="0" max="200" step="1" value="{{ settings.daily_cap }}" style="max-width: 7rem;" aria-describedby="about-cap">
+                    <div class="form-text" id="about-cap">{{ today }} posted today. Scheduled posts are not counted.</div>
+                </div>
+                {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+            <div class="as-switch form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="sw-paused" data-switch="paused"{% if settings.paused %} checked{% endif %} aria-describedby="about-paused">
+                <div><label for="sw-paused">Pause everything</label><div class="form-text" id="about-paused">Stops every change at once. What is already scheduled still goes out.</div></div>
+            </div>
+            <p class="form-text mb-0">It never sees your passwords or keys, and it cannot change these switches.</p>
+        </section>
+
+        <section class="as-card" aria-labelledby="did">
+            <h2 id="did">What it did</h2>
+            {% if recent %}
+            <ul class="as-list">
+                {% for row in recent %}
+                <li><span>{{ row.what|capitalize }}{% if not row.ok %} <span class="text-muted">(refused)</span>{% endif %}</span> <time class="text-muted small text-nowrap" datetime="{{ row.at|replace(' ', 'T') }}Z"></time></li>
+                {% endfor %}
+            </ul>
+            <a href="{{ url_for('activity_page', action='assistant:') }}">See all of it</a>
+            {% else %}
+            <p class="text-muted mb-0">Nothing yet. What it changes is listed here.</p>
+            {% endif %}
+        </section>
+    </div>
+</div>
+
+<script>
+const post = (path, body) => fetch(`/assistant/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify(body || {}) })
+    .then(res => res.json().catch(() => ({})).then(data => { if (!res.ok || !data.success) throw { status: res.status, error: data.error }; return data; }));
+
+const which = document.getElementById('which');
+const shown = () => document.querySelector(`[data-setup="${which.value}"]`);
+which.addEventListener('change', () => document.querySelectorAll('[data-for]').forEach(box => { box.hidden = box.dataset.for !== which.value; }));
+
+document.getElementById('copy').addEventListener('click', async () => {
+    try {
+        await navigator.clipboard.writeText(shown().textContent);
+        Insights.toast(which.value === 'claude-code' ? 'Copied. Paste it in a terminal.' : 'Copied. Paste it into the app\'s settings.', 'success');
+    } catch (error) {
+        getSelection().selectAllChildren(shown());
+        Insights.toast('Your browser did not allow copying. The text is selected, so press Ctrl+C or Cmd+C.', 'warning');
+    }
+});
+
+document.getElementById('test').addEventListener('click', event => {
+    Insights.busy(event.currentTarget, post('test').then(
+        () => Insights.toast('It works. Your AI app can reach Insights with this setup.', 'success'),
+        error => Insights.toast(Insights.explain(error, 'The connection does not work yet.'), 'error')), { label: 'Testing…' });
+});
+
+document.querySelectorAll('[data-switch]').forEach(box => box.addEventListener('change', () => {
+    const on = box.checked;
+    Insights.saving(box.labels[0], post('settings', { [box.dataset.switch]: on }).then(() => {
+        if (box.dataset.switch === 'paused') document.getElementById('paused-note').hidden = !on;
+        return true;
+    }, error => {
+        box.checked = !on;
+        Insights.toast(Insights.explain(error, 'The switch did not change.'), 'error');
+        return false;
+    }));
+}));
+
+const cap = document.getElementById('cap');
+cap.addEventListener('change', () => {
+    const limit = Number(cap.value);
+    if (cap.value === '' || !Number.isInteger(limit) || limit < 0 || limit > 200) {
+        Insights.fieldError(cap, 'Use a whole number from 0 to 200.');
+        return;
+    }
+    Insights.saving(cap.labels[0], post('settings', { daily_cap: limit }).then(() => true, error => {
+        Insights.fieldError(cap, Insights.explain(error, 'The limit was not saved.'));
+        return false;
+    }));
+});
+
+document.getElementById('make-mine')?.addEventListener('click', event => {
+    Insights.busy(event.currentTarget, post('settings', { mine: true }).then(() => {
+        document.getElementById('mine').hidden = true;
+        Insights.toast('The assistant now works as you.', 'success');
+    }, error => Insights.toast(Insights.explain(error, 'That was not saved.'), 'error')), { label: 'Saving…' });
+});
+
+document.querySelectorAll('time[datetime]').forEach(time => { const at = new Date(time.dateTime); if (!isNaN(at)) time.textContent = at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); });
+</script>
+{% endblock %}

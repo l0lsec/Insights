@@ -15,6 +15,9 @@ shape whatever the target was:
      "account_label": str, "permalink": str | None, "error": str | None,
      "needs_reconnect": bool}
 
+A failure also carries ``unconfirmed`` when the platform never answered, so the
+post may be out after all and must not be sent again without somebody looking.
+
 ``publish_targets`` runs a list of those and never lets one target's failure
 stop the rest, which is what makes "post this to all five" honest: the caller
 finds out exactly which targets landed and which did not.
@@ -101,6 +104,12 @@ CHAR_LIMITS = {
     "instagram": 2200,
     "youtube": 5000,
 }
+
+# A request that left and was never answered. The platform may have taken it, so
+# sending it again could post twice. A connection that never opened is not this:
+# nothing left, and trying again is safe.
+_NO_ANSWER = re.compile(r"read timed out|connection aborted|remote end closed|connection reset|"
+                        r"response ended prematurely|incompleteread", re.IGNORECASE)
 
 PLATFORM_NAMES = {
     "linkedin": "LinkedIn",
@@ -275,13 +284,21 @@ def publish(
         extra["slides"] = slides
 
     try:
-        return handler(
+        result = handler(
             resolved_id, account, text, image_url,
             standalone_post_id, social_post_id, article_title, db_path,
             video_url, **extra,
         )
     except Exception as exc:  # noqa: BLE001 - a target's failure must not end the fan-out
-        return _result(platform, resolved_id, account, False, error=redact_secrets(exc))
+        result = _result(platform, resolved_id, account, False, error=redact_secrets(exc))
+    # YouTube's uploads keep their own place and carry on from it, so they are safe to repeat.
+    # needs_reconnect means the sign-in failed, which is before anything was sent.
+    if not result["success"] and platform not in VIDEO_ONLY and not result["needs_reconnect"] and _NO_ANSWER.search(str(result["error"] or "")):
+        name = platform_name(platform)
+        logger.warning("No answer from %s: %s", name, result["error"])
+        result.update(unconfirmed=True, permanent=True, error=(
+            f"{name} did not answer, so this may already be posted. Look there before you try again."))
+    return result
 
 
 def publish_targets(targets, *, content, image_url=None, db_path=None, video_url=None) -> list[dict]:

@@ -19,6 +19,7 @@ import csv
 import math
 import json
 import sqlite3
+import sys
 import tempfile
 import threading
 import uuid
@@ -57,6 +58,7 @@ from urllib.parse import urlparse
 from flasgger import Swagger
 import usage_meter
 import database
+import assistant_api
 import content_library
 import media_probe
 from database import (
@@ -647,6 +649,9 @@ def _auth_and_timer():
     g._track_t0 = time.monotonic()
 
     endpoint = request.endpoint
+    # An assistant on this computer brings a key instead of a login, and gets its own check.
+    if assistant_api.asks():
+        return assistant_api.authorize()
     if _is_static_endpoint(endpoint):
         return None
     if endpoint in PUBLIC_ENDPOINTS or endpoint is None:
@@ -689,6 +694,16 @@ def _track_request(response):
     ):
         return response
 
+    action, details = endpoint, None
+    if endpoint == "assistant_tool":
+        # Named by its tool, and only when it changes something or was turned away.
+        name = (request.view_args or {}).get("name")
+        client = getattr(g, "assistant", None)
+        if client and name in assistant_api.TOOLS and not assistant_api.TOOLS[name][2]:
+            return response
+        action = f"assistant:{name if client else 'turned_away'}"
+        details = json.dumps({"client": client}) if client else None
+
     try:
         user = current_user()
         duration_ms = None
@@ -696,7 +711,8 @@ def _track_request(response):
         if t0 is not None:
             duration_ms = int((time.monotonic() - t0) * 1000)
         log_activity(
-            action=endpoint,
+            action=action,
+            details=details,
             user_id=user["id"] if user else None,
             username=user["username"] if user else None,
             method=request.method,
@@ -6506,6 +6522,7 @@ def schedule_add():
     use_queue = request.form.get('use_queue') == '1'  # Auto-schedule to next available slot
     platform = request.form.get('platform', 'linkedin')  # Platform: 'linkedin' or 'threads'
     
+    picked = bool(scheduled_for) and not use_queue     # a time somebody picked is a time it keeps
     # If using queue, get the next available time slot for this platform
     if use_queue or not scheduled_for:
         scheduled_for = get_next_available_slot(platform=platform)
@@ -6542,6 +6559,7 @@ def schedule_add():
             social_post_id=social_post_id,
             article_id=article_id,
             platform=platform,
+            pinned=picked,
         )
         
         # Format the display time
@@ -6886,6 +6904,46 @@ def _scheduled_post_content(post):
     return None, None, None, 'This post was deleted, so there was nothing to send.'
 
 
+# Why a claim on a post was refused, in words (see database.begin_publish).
+_NOT_SENT = {
+    'running': "This is being posted to {name} right now. Give it a moment.",
+    'gone': "This is no longer waiting in the queue. Reload to see what became of it.",
+    'posted': "This is already on {name}.",
+    'unknown': "{name} did not answer last time, so this may already be posted. Look there before you try again.",
+    'cap': "The assistant has posted as many as it may today. Raise the limit on the Assistant page, or schedule it.",
+}
+
+
+def _publish_once(platform, account_id, send, **what):
+    """Claim a target, run ``send`` (which publishes and records it), and close the claim.
+
+    Every publish goes through here, whoever asks: a press, the schedule worker
+    or an assistant. Nothing else may call ``social_publisher.publish``, because
+    the claim is what keeps one post from going out twice. ``refused`` on the
+    result says the platform was never called.
+    """
+    assistant = getattr(g, 'assistant_publish', None) if has_request_context() else None
+    actor = 'assistant' if assistant else 'person' if has_request_context() else 'schedule'
+    resolved = account_id or database.resolve_account_id(platform)
+    attempt, refused = database.begin_publish(
+        platform, resolved, actor=actor, repeat=not assistant or assistant['again'],
+        preview_code=assistant['code'] if assistant else None, **what)
+    if refused:
+        name = platform_name(platform)
+        return {"success": False, "refused": refused, "platform": platform, "platform_name": name,
+                "account_id": resolved, "account_label": name, "permalink": None, "post_id": None,
+                "error": _NOT_SENT[refused].format(name=name), "needs_reconnect": False, "permanent": True}
+    try:
+        result = send()
+    except BaseException:
+        # It may have gone out before this broke, so nothing may send it again by itself.
+        database.finish_publish(attempt, 'unknown', error="Insights hit a problem while posting this.")
+        raise
+    state = 'posted' if result['success'] else 'unknown' if result.get('unconfirmed') else 'failed'
+    database.finish_publish(attempt, state, permalink=result['permalink'], error=result['error'])
+    return result
+
+
 def _publish_scheduled_entry(post):
     """Publish one queue entry as the account it names, and record the outcome.
 
@@ -6902,27 +6960,35 @@ def _publish_scheduled_entry(post):
                 # Nothing to send now is nothing to send later, so it is not tried again.
                 "permalink": None, "post_id": None, "error": error, "needs_reconnect": False, "permanent": True}
 
-    result = social_publisher.publish(
-        platform,
-        account_id,
-        content=content,
-        image_url=image_url,
-        video_url=video_url,
-        standalone_post_id=post['standalone_post_id'],
-        social_post_id=post['social_post_id'],
-        # An article's topic becomes the link-preview title on LinkedIn.
-        article_title=post['article_topic'] if 'article_topic' in post.keys() else None,
-    )
-
-    if result['success']:
-        update_scheduled_post_status(
-            post['id'], status='posted', linkedin_post_urn=result['permalink'],
-            platform_post_id=result.get('post_id'),
+    def send():
+        result = social_publisher.publish(
+            platform,
+            account_id,
+            content=content,
+            image_url=image_url,
+            video_url=video_url,
+            standalone_post_id=post['standalone_post_id'],
+            social_post_id=post['social_post_id'],
+            # An article's topic becomes the link-preview title on LinkedIn.
+            article_title=post['article_topic'] if 'article_topic' in post.keys() else None,
         )
-        if post['social_post_id']:
-            mark_social_post_used(post['social_post_id'], True)
-        if post['standalone_post_id']:
-            mark_standalone_post_used(post['standalone_post_id'], True)
+        if result['success']:
+            update_scheduled_post_status(
+                post['id'], status='posted', linkedin_post_urn=result['permalink'],
+                platform_post_id=result.get('post_id'),
+            )
+            if post['social_post_id']:
+                mark_social_post_used(post['social_post_id'], True)
+            if post['standalone_post_id']:
+                mark_standalone_post_used(post['standalone_post_id'], True)
+        return result
+
+    result = _publish_once(
+        platform, account_id, send, standalone_post_id=post['standalone_post_id'],
+        social_post_id=post['social_post_id'], article_id=post['article_id'],
+        scheduled_post_id=post['id'], seen_status=post['status'],
+    )
+    if result['success']:
         # Posting ahead of the slot leaves a gap; pull the rest of this
         # platform's queue forward so the cadence stays even.
         try:
@@ -7100,16 +7166,18 @@ def schedule_move_position():
 
 @app.route('/schedule/<int:scheduled_id>/edit', methods=['POST'])
 def schedule_edit(scheduled_id: int):
-    """Edit the scheduled time for a pending post."""
+    """Give a waiting post another time, which it then keeps, or with ``next_slot=1``
+    put it back among the posts the queue times by itself."""
+    next_slot = request.form.get('next_slot') == '1'
     scheduled_for = request.form.get('scheduled_for', '').strip()
-    
-    if not scheduled_for:
-        return jsonify({"error": "Scheduled time is required", "field": "scheduled_for"}), 400
-    
-    scheduled_for, problem = _chosen_time(scheduled_for)
-    if problem:
-        return jsonify({"error": problem, "field": "scheduled_for"}), 400
-    
+
+    if not next_slot:
+        if not scheduled_for:
+            return jsonify({"error": "Scheduled time is required", "field": "scheduled_for"}), 400
+        scheduled_for, problem = _chosen_time(scheduled_for)
+        if problem:
+            return jsonify({"error": problem, "field": "scheduled_for"}), 400
+
     # A row that stands for one post on several platforms sends its ids, so the
     # copies move together instead of splitting into two rows. Only ids that
     # really are in this entry's group count: the browser's list can be stale,
@@ -7120,29 +7188,36 @@ def schedule_edit(scheduled_id: int):
         in_group = set(get_scheduled_group_ids(scheduled_id))
         ids += [i for i in requested if i != scheduled_id and i in in_group]
 
-    # Every id is tried; the edit succeeds when the one the request is about
-    # was still pending. A copy that already went out stays where it is.
-    updated = [update_scheduled_post_time(i, scheduled_for) for i in ids]
-    success = updated[0]
-    
-    if success:
-        # Format the display time
-        try:
-            display = dt.strftime('%A, %B %d at %I:%M %p')
-        except:
-            display = scheduled_for
-        
-        return jsonify({
-            "success": True,
-            "scheduled_for": scheduled_for,
-            "scheduled_for_display": display,
-            "updated_ids": [i for i, ok in zip(ids, updated) if ok],
-            "message": f"Post rescheduled for {display}",
-        })
-    else:
-        return jsonify({
-            "error": "Could not update post (may not be pending or not found)"
-        }), 400
+    updated, scheduled_for, problem = _retime_entries(ids, None if next_slot else scheduled_for)
+    # The edit succeeds when the one the request is about was still waiting. A
+    # copy that already went out stays where it is.
+    if problem or scheduled_id not in updated:
+        return jsonify({"error": problem or "Could not update post (may not be pending or not found)"}), 400
+    display = datetime.fromisoformat(scheduled_for).strftime('%A, %B %d at %I:%M %p')
+    return jsonify({
+        "success": True,
+        "scheduled_for": scheduled_for,
+        "scheduled_for_display": display,
+        "updated_ids": updated,
+        "message": f"Post rescheduled for {display}",
+    })
+
+
+def _retime_entries(ids, when):
+    """Move one post's waiting entries to ``when`` and keep them there, or with None to
+    the next free slot, unkept. Returns ``(ids moved, the time, what is wrong)``."""
+    if when is None:
+        entries = [e for e in (get_scheduled_post(i) for i in ids) if e and e['status'] == 'pending']
+        if not entries:
+            return [], None, None
+        # One moment for the whole post, free on every platform it goes to.
+        slots = {p: get_next_available_slot(p) for p in {e['platform'] for e in entries}}
+        missing = [platform_name(p) for p, slot in slots.items() if not slot]
+        if missing:
+            return [], None, f"There is no free posting time for {' or '.join(missing)}. Add one on the Schedule page."
+        when = max(slots.values())
+        return database.set_schedule_time(ids, when, pinned=False), when, None
+    return database.set_schedule_time(ids, when, pinned=True), when, None
 
 
 # ============================================================================
@@ -12246,7 +12321,7 @@ def compose_bulk_toggle_used():
 # ---------------------------------------------------------------------------
 
 
-def _publish_standalone_row(post, account_id=None):
+def _publish_standalone_row(post, account_id=None, platform=None):
     """Publish one saved post row and record that it went out.
 
     The row already knows its target account, so the usual call passes no
@@ -12254,36 +12329,45 @@ def _publish_standalone_row(post, account_id=None):
     the composer does when the user picks a different account for a one-off.
     """
     row = dict(post)
-    platform = row.get('platform')
-    if account_id is None:
+    platform = platform or row.get('platform')
+    if account_id is None and platform == row.get('platform'):
         account_id = row.get('account_id')
 
-    result = social_publisher.publish(
-        platform,
-        account_id,
-        content=row.get('content') or '',
-        image_url=row.get('image_url'),
-        video_url=row.get('video_url'),
-        standalone_post_id=row.get('id'),
-    )
+    # A post that is waiting in the queue leaves it by going out now, or its slot
+    # would send it a second time.
+    waiting = database.pending_entry_for(row['id'], platform, account_id or database.resolve_account_id(platform))
+    entry = get_scheduled_post(waiting) if waiting else None
+    if entry:
+        return _publish_scheduled_entry(entry)
 
-    if result['success']:
-        mark_standalone_post_used(row['id'], True)
-        # The queue table doubles as the posting history, which is how the card
-        # knows to show a link to what went out and to which account.
-        add_scheduled_post(
-            social_post_id=None,
-            article_id=None,
-            standalone_post_id=row['id'],
-            post_type='standalone',
-            platform=platform,
-            scheduled_for=datetime.now().isoformat(timespec='seconds'),
-            status='posted',
-            linkedin_post_urn=result.get('permalink'),
-            account_id=result.get('account_id'),
-            platform_post_id=result.get('post_id'),
+    def send():
+        result = social_publisher.publish(
+            platform,
+            account_id,
+            content=row.get('content') or '',
+            image_url=row.get('image_url'),
+            video_url=row.get('video_url'),
+            standalone_post_id=row.get('id'),
         )
-    return result
+        if result['success']:
+            mark_standalone_post_used(row['id'], True)
+            # The queue table doubles as the posting history, which is how the card
+            # knows to show a link to what went out and to which account.
+            add_scheduled_post(
+                social_post_id=None,
+                article_id=None,
+                standalone_post_id=row['id'],
+                post_type='standalone',
+                platform=platform,
+                scheduled_for=datetime.now().isoformat(timespec='seconds'),
+                status='posted',
+                linkedin_post_urn=result.get('permalink'),
+                account_id=result.get('account_id'),
+                platform_post_id=result.get('post_id'),
+            )
+        return result
+
+    return _publish_once(platform, account_id, send, standalone_post_id=row['id'])
 
 
 def _publish_response(result):
@@ -12326,29 +12410,8 @@ def _compose_publish_one(post_id, platform):
     if account_id is None and row.get('platform') == platform:
         account_id = row.get('account_id')
 
-    result = social_publisher.publish(
-        platform,
-        account_id,
-        content=row.get('content') or '',
-        image_url=row.get('image_url'),
-        video_url=row.get('video_url'),
-        standalone_post_id=post_id,
-    )
-    if result['success']:
-        mark_standalone_post_used(post_id, True)
-        add_scheduled_post(
-            social_post_id=None,
-            article_id=None,
-            standalone_post_id=post_id,
-            post_type='standalone',
-            platform=platform,
-            scheduled_for=datetime.now().isoformat(timespec='seconds'),
-            status='posted',
-            linkedin_post_urn=result.get('permalink'),
-            account_id=result.get('account_id'),
-            platform_post_id=result.get('post_id'),
-        )
-    else:
+    result = _publish_standalone_row(row, account_id, platform)
+    if not result['success']:
         app.logger.warning(
             "Publish to %s failed for post %s: %s", platform, post_id, result['error'],
         )
@@ -12371,30 +12434,33 @@ def _publish_social_post(post_id, platform):
     if account_id is None:
         account_id = row.get('account_id')
 
-    result = social_publisher.publish(
-        platform,
-        account_id,
-        content=row.get('content') or '',
-        image_url=row.get('image_url'),
-        social_post_id=post_id,
-        # The article's topic becomes the link-preview title on LinkedIn.
-        article_title=row.get('article_topic'),
-    )
-
-    if result['success']:
-        mark_social_post_used(post_id, True)
-        add_scheduled_post(
+    def send():
+        result = social_publisher.publish(
+            platform,
+            account_id,
+            content=row.get('content') or '',
+            image_url=row.get('image_url'),
             social_post_id=post_id,
-            article_id=row.get('article_id'),
-            post_type='social',
-            platform=platform,
-            scheduled_for=datetime.now().isoformat(timespec='seconds'),
-            status='posted',
-            linkedin_post_urn=result.get('permalink'),
-            account_id=result.get('account_id'),
-            platform_post_id=result.get('post_id'),
+            # The article's topic becomes the link-preview title on LinkedIn.
+            article_title=row.get('article_topic'),
         )
-    else:
+        if result['success']:
+            mark_social_post_used(post_id, True)
+            add_scheduled_post(
+                social_post_id=post_id,
+                article_id=row.get('article_id'),
+                post_type='social',
+                platform=platform,
+                scheduled_for=datetime.now().isoformat(timespec='seconds'),
+                status='posted',
+                linkedin_post_urn=result.get('permalink'),
+                account_id=result.get('account_id'),
+                platform_post_id=result.get('post_id'),
+            )
+        return result
+
+    result = _publish_once(platform, account_id, send, social_post_id=post_id)
+    if not result['success']:
         app.logger.warning(
             "Publishing social post %s to %s failed: %s",
             post_id, platform, result['error'],
@@ -12489,8 +12555,11 @@ def compose_post_to_youtube(post_id: int):
     return _compose_publish_one(post_id, 'youtube')
 
 
-def _queue_row(row, already, card_rows=None, no_slots=None):
-    """Queue one saved post row into its platform's next free slot.
+def _queue_row(row, already, card_rows=None, no_slots=None, when=None):
+    """Queue one saved post row into its platform's next free slot, or at ``when``.
+
+    ``when`` is a time somebody chose, as ``_chosen_time`` returns it. It is kept:
+    nothing that re-times the queue moves it.
 
     Returns ``(entry, skip)`` with exactly one set. ``already`` maps row id to
     its pending schedule, read once by the caller so a batch does not pay a
@@ -12541,7 +12610,7 @@ def _queue_row(row, already, card_rows=None, no_slots=None):
         if problem:
             return skip(problem)
 
-    slot = None if platform in no_slots else get_next_available_slot(platform)
+    slot = when or (None if platform in no_slots else get_next_available_slot(platform))
     if not slot:
         no_slots.add(platform)
         return skip(f"No available time slots for {target_name}")
@@ -12555,6 +12624,7 @@ def _queue_row(row, already, card_rows=None, no_slots=None):
         scheduled_for=slot,
         status='pending',
         account_id=row['account_id'] if 'account_id' in row.keys() else None,
+        pinned=bool(when),
     )
     try:
         display = datetime.fromisoformat(slot).strftime("%A, %b %d at %I:%M %p")
@@ -12682,6 +12752,7 @@ def compose_add_to_queue(post_id: int):
         scheduled_for=schedule_time,
         status='pending',
         account_id=post['account_id'] if 'account_id' in post.keys() else None,
+        pinned=bool(scheduled_for),     # a time somebody picked is a time it keeps
     )
     
     # Format the display time
@@ -13557,6 +13628,10 @@ def scheduled_post_worker() -> None:
                         continue
 
                     result = _publish_scheduled_entry(post)
+
+                    # Somebody else is posting it, or it left the queue since it was read.
+                    if result.get('refused') in ('running', 'gone'):
+                        continue
 
                     if result['success']:
                         app.logger.info(
@@ -16404,6 +16479,12 @@ def library_thumb_stats():
 
 def start_workers():
     """Start all background worker threads."""
+    # Before the schedule worker looks: what was being posted when Insights
+    # stopped may be out already, so it is not sent again by itself.
+    unsure = database.recover_publish_attempts()
+    if unsure:
+        app.logger.warning("%d post(s) were being published when Insights stopped", unsure)
+
     # Episode processing worker (usage metered as proactive/background)
     episode_worker = threading.Thread(target=_proactive_worker, daemon=True)
     episode_worker.start()
@@ -16443,7 +16524,21 @@ def start_workers():
     backfill_thread.start()
 
 
+assistant_api.register(app, sys.modules[__name__])
+
+
+def _setting_on(name: str) -> bool:
+    return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _listen_host() -> str:
+    """This computer only, unless INSIGHTS_NETWORK opens it to the home network (the phone page needs that)."""
+    return '0.0.0.0' if _setting_on('INSIGHTS_NETWORK') else '127.0.0.1'
+
+
 if __name__ == '__main__':
+    assistant_api.open_door(int(os.environ.get('PORT', 5001)))
+
     # In debug mode with reloader, Flask spawns two processes:
     # - Parent process (reloader): WERKZEUG_RUN_MAIN is NOT set
     # - Child process (actual server): WERKZEUG_RUN_MAIN='true'
@@ -16454,7 +16549,9 @@ if __name__ == '__main__':
     # - Not set in the parent process (reloader)
     # - Not set when running without reloader (production)
     
-    use_reloader = True  # Set to False for production
+    # Both are for working on Insights itself: the debugger runs code for anyone
+    # who reaches it, so it is off unless INSIGHTS_DEBUG asks for it.
+    use_reloader = _setting_on('INSIGHTS_DEBUG')
     
     if use_reloader:
         # Only start workers in the child process (not the reloader parent)
@@ -16465,4 +16562,4 @@ if __name__ == '__main__':
         start_workers()
     
     # Run the Flask app
-    app.run(debug=use_reloader, host='0.0.0.0', port=int(os.environ.get('PORT', 5001)), use_reloader=use_reloader)
+    app.run(debug=use_reloader, host=_listen_host(), port=int(os.environ.get('PORT', 5001)), use_reloader=use_reloader)

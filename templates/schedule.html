@@ -746,7 +746,7 @@ th[onclick]:hover {
                                 {{ group.scheduled_for_display or group.scheduled_for }}
                             </span>
                             {% if group.pinned and group.status == 'pending' %}
-                            <br><small class="text-muted planned-time" title="From your plan. It keeps this time when the rest of the queue moves.">📌 Planned time</small>
+                            <br><small class="text-muted planned-time" title="This time was chosen for it, by hand or in your plan. It stays when the rest of the queue moves.">📌 Keeps its time</small>
                             {% endif %}
                             {% if group.posted_at %}
                             <br><small class="text-muted">Posted: {{ group.posted_at }}</small>
@@ -850,14 +850,11 @@ th[onclick]:hover {
                     <label class="form-label">New Scheduled Time</label>
                     <input type="datetime-local" data-check="future" class="form-control" id="edit-datetime" required>
                 </div>
-                <div class="alert alert-info mb-0">
-                    <small>
-                        <strong>💡 Tip:</strong> You can also use the time slots. The next available slot is shown on the Schedule page.
-                    </small>
-                </div>
+                <div class="form-text">It keeps this time when the rest of the queue moves. To let the queue choose, use the next free time instead.</div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-outline-primary" onclick="submitEdit(this, true)">Use the next free time</button>
                 <button type="button" class="btn btn-primary" onclick="submitEdit(this)">
                     💾 Save Changes
                 </button>
@@ -1506,7 +1503,7 @@ function rebuildQueueTable(groups) {
                     <span title="${escapeHtml(group.scheduled_for)}">
                         ${escapeHtml(group.scheduled_for_display || group.scheduled_for)}
                     </span>
-                    ${group.pinned && group.status === 'pending' ? '<br><small class="text-muted planned-time" title="From your plan. It keeps this time when the rest of the queue moves.">📌 Planned time</small>' : ''}
+                    ${group.pinned && group.status === 'pending' ? '<br><small class="text-muted planned-time" title="This time was chosen for it, by hand or in your plan. It stays when the rest of the queue moves.">📌 Keeps its time</small>' : ''}
                     ${group.posted_at ? `<br><small class="text-muted">Posted: ${escapeHtml(group.posted_at)}</small>` : ''}
                 </td>
                 <td>${getTypeBadge(group.post_type)}</td>
@@ -2478,17 +2475,19 @@ function openEditModal(postId, currentScheduledFor, ids) {
     new bootstrap.Modal(document.getElementById('editModal')).show();
 }
 
-function submitEdit(btn) {
+// nextSlot puts the post back among those the queue times by itself.
+function submitEdit(btn, nextSlot = false) {
     const postId = document.getElementById('edit-post-id').value;
     const datetime = document.getElementById('edit-datetime').value;
     
-    if (!datetime) {
+    if (!datetime && !nextSlot) {
         Insights.fieldError(document.getElementById('edit-datetime'), 'Choose a date and time for the post.', { focus: true });
         return;
     }
     
     const formData = new FormData();
-    formData.append('scheduled_for', datetime);
+    if (nextSlot) formData.append('next_slot', '1');
+    else formData.append('scheduled_for', datetime);
     formData.append('ids', document.getElementById('edit-post-ids').value || postId);
     
     return Insights.busy(btn, fetch(`/schedule/${postId}/edit`, {

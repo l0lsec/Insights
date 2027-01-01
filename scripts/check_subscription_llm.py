@@ -841,10 +841,13 @@ def section_mcp():
     check(server.request("ping")["result"] == {}, "ping")
     tools = server.request("tools/list")["result"]["tools"]
     names = sorted(t["name"] for t in tools)
-    check(names == sorted(["get_writing_guide", "list_sources", "get_source", "list_posts",
-                           "save_drafts", "update_draft"]), f"tools: {names}")
-    check(not [n for n in names if re.search(r"publish|schedul|queue|delete|send|token|post_now", n)],
-          f"a tool can act outside drafts: {names}")
+    alone = {"get_writing_guide", "list_sources", "get_source", "list_posts", "save_drafts", "update_draft"}
+    check(alone <= set(names), f"tools: {names}")
+    # Everything else is Insights' own to do (scripts/check_assistant.py), and here it is closed.
+    for name in sorted(set(names) - alone):
+        bad, text, _ = server.call(name)
+        check(bad and "Insights is not open" in text, f"{name} acted without Insights: {text}")
+    check(not [n for n in names if re.search(r"delete|token|key|switch", n)], f"a tool no assistant should have: {names}")
     check(all(t.get("inputSchema", {}).get("type") == "object" and t.get("description") for t in tools),
           "every tool needs a description and an object schema")
 
@@ -941,7 +944,7 @@ def section_mcp():
     check(missing.returncode != 0 and missing.stdout == "" and "no database" in missing.stderr,
           f"a missing database: {missing.returncode} {missing.stderr[-200:]}")
     check(not os.path.exists(os.path.join(directory, "nope.db")), "a missing database was created")
-    print("mcp: JSON-RPC only on stdout; six tools, none publishes; drafts as cards; batch refused whole; "
+    print("mcp: JSON-RPC only on stdout; six tools work alone, none publishes alone; drafts as cards; batch refused whole; "
           "queued and published untouchable; sources paged; missing database refused")
     print("SUB_MCP_OK")
 

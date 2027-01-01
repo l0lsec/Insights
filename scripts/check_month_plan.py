@@ -495,14 +495,15 @@ def section_approve():
     [t.start() for t in threads], [t.join() for t in threads]
     check(len(db.list_scheduled_posts()) == before + 1, f"{len(db.list_scheduled_posts()) - before} copies were queued")
 
-    # Nothing else can queue a planned post: one caller of approve, and one place that pins.
+    # Nothing else can queue a planned post: one caller of approve, and one place that queues
+    # pinned. The other pin is _retime_entries, which moves an entry already on the queue.
     calls = {}
     for name in sorted(n for n in os.listdir(REPO) if n.endswith(".py")):
         text = open(os.path.join(REPO, name), encoding="utf-8").read()
         for needle in ("month_plan.approve(", "pinned=True"):
             if text.count(needle):
                 calls.setdefault(needle, []).append((name, text.count(needle)))
-    check(calls == {"month_plan.approve(": [("insights_web.py", 1)], "pinned=True": [("month_plan.py", 1)]}, f"{calls}")
+    check(calls == {"month_plan.approve(": [("insights_web.py", 1)], "pinned=True": [("insights_web.py", 1), ("month_plan.py", 1)]}, f"{calls}")
     fresh = draft(db, brand, accounts, when=f"{datetime.now() + timedelta(days=5):%Y-%m-%d}T08:45:00", platforms=("threads",))
     before = len(db.list_scheduled_posts())
     mp.write_due()

@@ -1,4 +1,5 @@
 *.db
+.insights-assistant.json*
 .env
 !.env.example
 *.pyc
@@ -11,6 +12,7 @@ venv/
 !CLAUDE.md
 !docs/UX_PRINCIPLES.md
 !docs/ux-rollout/*.md
+!docs/mcp/*.md
 uploads/
 downloads/
 *.log

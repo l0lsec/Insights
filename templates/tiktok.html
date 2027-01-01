@@ -64,7 +64,7 @@ const ask = (path, o = {}) => fetch(`/tiktok/${path}`, { method: 'POST', keepali
 
 // What the address means for the owner: anywhere, or only at home, and what a secure one would add.
 function reachText(found) {
-    if (!found.url) return 'No address of this computer answers. Check that it is on your network, then reload this page.';
+    if (!found.url) return 'Your phone cannot reach this computer yet. Add INSIGHTS_NETWORK=true to the .env file, restart Insights, and check that both are on the same Wi-Fi.';
     if (found.secure) return 'Works anywhere your phone has internet, while Insights is running.';
     return (found.silent ? `Your secure address (${found.silent}) does not answer right now, so this one is for home. ` : '') +
         'It works while your phone is on the same Wi-Fi as this computer. There, you save the video first and pick it in TikTok. ' +

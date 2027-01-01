@@ -149,7 +149,7 @@ def section_ids():
               f"{platform}: publishing a card did not keep the post's id")
     source = open(os.path.join(REPO, "insights_web.py"), encoding="utf-8").read()
     records = re.findall(r"status='posted',\s+linkedin_post_urn=.*?\n(?:.*\n){0,3}?\s+\)", source)
-    check(len(records) == 4 and all("platform_post_id=" in r for r in records),
+    check(len(records) == 3 and all("platform_post_id=" in r for r in records),
           f"every place that records a published post must keep its id ({len(records)} found)")
 
     import post_results as pr

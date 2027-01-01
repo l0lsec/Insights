@@ -523,7 +523,7 @@ SUBSCRIPTION_GATES = [
      "Compose offers one My subscription choice grouped by CLI, says who is signed in, and never falls back to a paid API, under node",
      ("ui",)),
     ("check_subscription_llm.py", "SUB_MCP_OK",
-     "the MCP server speaks only JSON-RPC, cannot publish, saves drafts as cards, refuses a bad batch whole and leaves queued posts alone",
+     "the MCP server speaks only JSON-RPC, publishes only through a running Insights, saves drafts as cards, refuses a bad batch whole and leaves queued posts alone",
      ("mcp",)),
     ("check_subscription_llm.py", "SUB_DOCS_OK",
      "the README documents both ways in, the settings, what stays on the API and the personal-use limit",
@@ -817,13 +817,52 @@ TIKTOK_GATES = [
      ("page",)),
 ]
 
+# An assistant that writes, schedules and publishes (docs/mcp/PLAN.md). One script, one
+# gate per claim, picked by argument. Platforms are fakes, so nothing is posted; two
+# sections run the real MCP server process against the real app.
+ASSISTANT_GATES = [
+    ("check_assistant.py", "ASSISTANT_AUTH_OK",
+     "only the right key from this computer reaches the tools, never through a tunnel or a web page, and it opens nothing else",
+     ("auth",)),
+    ("check_assistant.py", "ASSISTANT_SWITCHES_OK",
+     "each switch stops its tools on the server, Pause stops every change, and no tool moves a switch",
+     ("switches",)),
+    ("check_assistant.py", "ASSISTANT_ONCE_OK",
+     "two presses, a press and the worker, a lost answer and a restart mid-post each send one post",
+     ("once",)),
+    ("check_assistant.py", "ASSISTANT_CONFIRM_OK",
+     "what goes out is what the preview showed, a stale or changed code posts nothing, and the day's limit holds",
+     ("confirm",)),
+    ("check_assistant.py", "ASSISTANT_SCHEDULE_OK",
+     "a picked time holds through every re-timing, zones convert, and what cannot go out is refused before anything is queued",
+     ("schedule",)),
+    ("check_assistant.py", "ASSISTANT_CLIENT_OK",
+     "a real MCP client goes from draft to scheduled to published, and a slow answer never leads to a second post",
+     ("client",)),
+    ("check_assistant.py", "ASSISTANT_OFFLINE_OK",
+     "with Insights closed the six original tools work and the rest say to start it",
+     ("offline",)),
+    ("check_assistant.py", "ASSISTANT_PAGE_OK",
+     "the Assistant page's setup text runs as it is, its switches save, and its test uses the real server",
+     ("page",)),
+    ("check_assistant.py", "ASSISTANT_HOST_OK",
+     "Insights listens on this computer only with the debugger off, unless a setting says otherwise",
+     ("host",)),
+    ("check_assistant.py", "ASSISTANT_COVERAGE_OK",
+     "every route is a tool's, the person's for a reason, or on the not-yet list, and a new one has to be placed",
+     ("coverage",)),
+    ("check_assistant.py", "ASSISTANT_DOCS_OK",
+     "the README names every tool, the key cannot be committed, and every section is registered here",
+     ("docs",)),
+]
+
 ALL_GATES = (ACCOUNT_GATES + ACCOUNT_JS_GATES + LIBRARY_GATES + COMPOSE_GATES
              + VIDEO_GATES + MANUAL_POST_GATES + QUEUE_GATES + PAGING_GATES
              + IG_PEOPLE_GATES + FIND_RESULTS_GATES + LINK_COMMENT_GATES
              + OUTREACH_GATES + INBOX_GATES + SUBSCRIPTION_GATES
              + CONNECT_ERROR_GATES + UX_GATES + BRAND_GATES
              + RESULTS_GATES + MONTH_PLAN_GATES + GRAPHICS_GATES + STUDIO_GATES
-             + YOUTUBE_GATES + TIKTOK_GATES)
+             + YOUTUBE_GATES + TIKTOK_GATES + ASSISTANT_GATES)
 
 
 def _unpack(entry):
