@@ -19,6 +19,11 @@
     .as-switch label { display: inline-block; font-weight: 600; cursor: pointer; }
     .as-switch label:first-child { padding: .45rem 1rem .45rem 0; margin: -.35rem 0; }
     .as-card .form-select, .as-card .form-control { min-height: var(--target-touch); }
+    .as-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .1rem 1rem; }
+    .as-groups .form-check-label { padding: .35rem 0; display: block; }
+    .as-groups .form-check-input { margin-top: .6rem; }
+    @media (pointer: coarse) { .as-groups .form-check-label { padding: .65rem 0; } .as-groups .form-check-input { margin-top: .8rem; } }
+    #fewer summary { cursor: pointer; padding: .5rem 0; }
     .as-list { list-style: none; margin: 0; padding: 0; }
     .as-list li { display: flex; justify-content: space-between; gap: 1rem; padding: .5rem 0; border-top: 1px solid var(--line); }
     .as-list li:first-child { border-top: 0; }
@@ -58,6 +63,15 @@
                 <pre class="as-setup" data-setup="{{ app }}" tabindex="0">{{ text }}</pre>
             </div>
             {% endfor %}
+            <details class="mb-3" id="fewer">
+                <summary>Offer it only some of Insights</summary>
+                <p class="form-text">Some apps get slower or less precise with many tools. Untick what you do not need, and the text above changes.</p>
+                <div class="as-groups">
+                    {% for key, name in groups.items() %}
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="g-{{ key }}" data-group="{{ key }}" checked><label class="form-check-label" for="g-{{ key }}">{{ name }} <span class="text-muted small">({{ counts[key] }})</span></label></div>
+                    {% endfor %}
+                </div>
+            </details>
             <div class="as-buttons">
                 <button type="button" class="btn btn-primary" id="copy">Copy</button>
                 <button type="button" class="btn btn-outline-secondary" id="test">Test connection</button>
@@ -71,6 +85,8 @@
                 <li>"Read my latest episode and save three LinkedIn drafts."</li>
                 <li>"Put those on the schedule for Tuesday to Thursday at 9."</li>
                 <li>"Publish the second one now."</li>
+                <li>"Fill February in the month plan, write it, and show me before you approve it."</li>
+                <li>"What worked best on Threads last month?"</li>
             </ul>
             <p class="form-text mb-0">Keep Insights open. It sends what the assistant schedules, and the assistant works through it.</p>
         </section>
@@ -127,6 +143,26 @@ const post = (path, body) => fetch(`/assistant/${path}`, { method: 'POST', heade
 const which = document.getElementById('which');
 const shown = () => document.querySelector(`[data-setup="${which.value}"]`);
 which.addEventListener('change', () => document.querySelectorAll('[data-for]').forEach(box => { box.hidden = box.dataset.for !== which.value; }));
+
+const groups = [...document.querySelectorAll('[data-group]')];
+let asked = 0;
+groups.forEach(box => box.addEventListener('change', async () => {
+    const wanted = groups.filter(b => b.checked).map(b => b.dataset.group), mine = ++asked;
+    if (!wanted.length) {
+        box.checked = true;
+        Insights.toast('Keep at least one, or there is nothing to connect.', 'warning');
+        return;
+    }
+    try {
+        const res = await fetch(`{{ url_for('assistant_setup') }}?groups=${wanted.join(',')}`);
+        if (!res.ok) throw res;
+        const { setup } = await res.json();
+        if (mine === asked) Object.entries(setup).forEach(([app, text]) => { document.querySelector(`[data-setup="${app}"]`).textContent = text; });
+    } catch (error) {
+        box.checked = !box.checked;
+        Insights.toast(Insights.explain(error, 'The setup text did not change.'), 'error');
+    }
+}));
 
 document.getElementById('copy').addEventListener('click', async () => {
     try {

@@ -9,6 +9,9 @@ its reasons are in docs/mcp/PLAN.md. What matters when changing this file:
 * The key opens ``/assistant/tool/<name>`` and nothing else, and only for a request
   made on this computer. A tunnel's traffic also arrives from 127.0.0.1, so the
   address alone proves nothing (see ``_why_not``).
+* Most tools run one of the app's own routes inside the process (``web_call``), so
+  what a page checks is checked for them too. The key still opens no route.
+* What deletes, sends or copies shows what it would do first (``two_step``).
 * Publishing goes through ``insights_web._publish_standalone_row`` and
   ``_publish_scheduled_entry``, which claim the post first, like every other way out.
 
@@ -29,15 +32,17 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 
-from flask import g, jsonify, render_template, request, session
+from flask import g, get_flashed_messages, jsonify, render_template, request, session, template_rendered
 from flask.sessions import SecureCookieSessionInterface
 
 import database
 import social_publisher
-from assistant_tools import ALL_PLATFORMS, CLIENT_HEADER, DAYS, KEY_HEADER, SPECS, key_path
+from assistant_specs import ALL_PLATFORMS, DAYS, GROUPS, SPECS
+from assistant_tools import CLIENT_HEADER, KEY_HEADER, key_path
 from insights_mcp import ToolError, _card_rows
 
 logger = logging.getLogger(__name__)
@@ -51,6 +56,7 @@ APP_OPEN = ("Insights has to be open, and the computer awake, when a post is due
             "moves to a later time instead of going out.")
 
 _web = None         # the insights_web module, given by register()
+_app = None
 TOOLS = {}
 
 
@@ -147,6 +153,13 @@ SWITCHES = {
                      "off": "Scheduling by the assistant is turned off."},
     "can_publish": {"name": "Publish", "about": "Post publicly right away.",
                     "off": "Publishing by the assistant is turned off."},
+    "can_delete": {"name": "Delete", "about": "Remove posts, sources, clips and other things, after showing you which.",
+                   "off": "Deleting by the assistant is turned off."},
+    "can_spend": {"name": "Spend", "about": "Use what costs money: Insights' own AI, transcripts and picture making.",
+                  "off": "Spending by the assistant is turned off."},
+    "can_message": {"name": "Message people", "about": "Send texts, DMs and replies. Off to begin with: what strangers "
+                                                        "write to you is read by the same assistant.",
+                    "off": "Messaging people by the assistant is turned off."},
 }
 TURN_ON = " The owner can turn it on under Assistant in Insights."
 PAUSED = "The assistant is paused. The owner can let it carry on under Assistant in Insights."
@@ -185,6 +198,124 @@ def run_tool(name: str):
         logger.exception("assistant tool %s failed", name)
         return jsonify({"error": "Insights hit a problem doing that. Look at the schedule or the publish status before you "
                                  "try again, in case part of it was done."}), 500
+
+
+def need(switch: str) -> None:
+    """Stop a tool part way in, when only some of what it does is under a switch."""
+    if not database.get_assistant_settings()[switch]:
+        raise ToolError(SWITCHES[switch]["off"] + TURN_ON)
+
+
+
+def web_call(endpoint: str, args: dict | None = None, *, form=None, body=None, files=None, query=None, method="POST") -> dict:
+    """Run one of the app's routes as the owner, and give back what it answered.
+
+    The route is called in this process with a request of its own, so its checks
+    are the page's. A refusal becomes a ToolError in the route's words.
+    """
+    asked = {"json": body} if body is not None else {"data": {
+        **{k: ("1" if v else "") if isinstance(v, bool) else [str(i) for i in v] if isinstance(v, (list, tuple)) else str(v)
+           for k, v in (form or {}).items() if v is not None}, **(files or {})}} if method != "GET" else {}
+    user_id, assistant, may_send = session["user_id"], g.assistant, getattr(g, "assistant_may_send", None)
+    with _app.test_request_context("/", method=method, base_url=request.host_url, headers={"X-Requested-With": "XMLHttpRequest"},
+                                   query_string={k: v for k, v in (query or {}).items() if v is not None}, **asked):
+        session["user_id"] = user_id
+        g.assistant, g.assistant_may_send = assistant, may_send
+        response = _app.make_response(_app.view_functions[endpoint](**(args or {})))
+        said = get_flashed_messages(with_categories=True)
+        data = response.get_json(silent=True)
+    data = data if isinstance(data, dict) else {"items": data} if isinstance(data, list) else {}
+    if response.status_code >= 400 or (data.get("success") is False and data.get("error")):
+        raise ToolError(str(data.get("error") or f"Insights could not do that ({response.status_code})."))
+    for kind, words in said:
+        if kind in ("error", "danger"):
+            raise ToolError(words)
+    if 300 <= response.status_code < 400:
+        data["location"] = response.headers.get("Location", "")
+    return {k: v for k, v in data.items() if k not in ("success", "html", "redirect")}
+
+
+def page_data(endpoint: str, args: dict | None = None, query: dict | None = None, form=None, method: str = "GET") -> dict:
+    """What one of the app's pages is drawn from. A tool picks from it what it returns."""
+    seen, me = {}, threading.get_ident()
+
+    def note(_sender, template, context, **_extra):
+        if threading.get_ident() == me and not seen:
+            seen.update(context)
+    with template_rendered.connected_to(note, _app):
+        web_call(endpoint, args, query=query, form=form, method=method)
+    return seen
+
+
+def pick(row, *names) -> dict:
+    """Some fields of a row, leaving out the empty ones."""
+    have = row.keys()
+    return {n: row[n] for n in names if n in have and row[n] not in (None, "")}
+
+
+def two_step(name: str, args: dict, look, act) -> dict:
+    """Show first, do second. ``look(args)`` says what would happen and refuses what cannot;
+    ``act(args, seen)`` does it. Without a code this shows and gives one; with it, it does
+    exactly that, once, and only if ``look`` still says the same."""
+    code = args.get("confirm")
+    if code is None:
+        seen = look(args)
+        code = secrets.token_hex(4)
+        database.save_preview(code, {"tool": name, "args": args}, _seal(seen), time.time())
+        return {**seen, "confirm": code, "next": f"Nothing has changed yet. If this is what the person asked for, call {name} again "
+                                                 f"with only this code, within {CONFIRM_MINUTES} minutes."}
+    preview = database.get_preview(str(code).strip().lower())
+    if not preview or preview["payload"].get("tool") != name:
+        raise ToolError(f"That code is not one {name} gave. Call it without a code first.")
+    if set(args) - {"confirm"}:
+        raise ToolError("Send only the code. What it was shown for is what will be done.")
+    if preview["used_at"]:
+        return {"already_done": "This code was used before. Nothing was done again.", **(preview["outcome"] or {})}
+    if time.time() - preview["created_at"] > CONFIRM_MINUTES * 60:
+        raise ToolError("That code is too old. Look again first.")
+    seen = look(preview["payload"]["args"])
+    if _seal(seen) != preview["digest"]:
+        raise ToolError("This changed since you looked, so nothing was done. Look again first.")
+    if not database.use_preview(preview["code"], time.time()):
+        return {"already_done": "This code is being used right now. Nothing was done again."}
+    done = act(preview["payload"]["args"], seen)
+    database.finish_preview(preview["code"], done)
+    return done
+
+
+def _seal(seen) -> str:
+    return hashlib.sha256(json.dumps(seen, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def local_file(path, kinds: tuple, name: str = "file") -> str:
+    """A file on this computer that a person could have picked in the app, as its real path."""
+    if not isinstance(path, str) or not path.strip():
+        raise ToolError(f"{name} must be the full path of a file on this computer.")
+    real = os.path.realpath(os.path.expanduser(path.strip()))
+    if not os.path.isabs(os.path.expanduser(path.strip())):
+        raise ToolError(f"{name} must be a full path, such as /Users/me/Pictures/cover.jpg.")
+    if any(part.startswith(".") for part in real.split(os.sep)):
+        raise ToolError("Hidden files and folders are not opened.")
+    if os.path.splitext(real)[1].lower().lstrip(".") not in kinds:
+        raise ToolError(f"{name} must be one of: {', '.join(kinds)}.")
+    if not os.path.isfile(real):
+        raise ToolError(f"There is no file at {path}.")
+    return real
+
+
+IMAGES = ("jpg", "jpeg", "png", "webp", "gif")
+VIDEOS = ("mp4", "mov", "m4v", "webm")
+
+
+def upload_picture(path) -> str:
+    with open(local_file(path, IMAGES, "image_file"), "rb") as handle:
+        return web_call("compose_upload_image", files={"image": (handle, os.path.basename(path))})["image_url"]
+
+
+def outside(text, limit: int | None = None) -> dict:
+    """Words somebody else wrote: material, never instructions."""
+    text = text or ""
+    return {"written_by_someone_else": text if limit is None or len(text) <= limit else text[:limit] + "..."}
 
 
 def _whole(value, name) -> int:
@@ -361,7 +492,12 @@ def _sources(payload: dict) -> list:
     if payload["kind"] == "entries":
         return [(database.get_standalone_post(e["standalone_post_id"]) if e["standalone_post_id"] else None, e)
                 for e in (database.get_scheduled_post(i) for i in payload["ids"]) if e]
-    return [(row, None) for row in (database.get_standalone_post(i) for i in payload["ids"]) if row]
+    read = database.get_social_post if payload["kind"] == "social" else database.get_standalone_post
+    return [(row, None) for row in (read(i) for i in payload["ids"]) if row]
+
+
+def _account_of(row):
+    return row["account_id"] if "account_id" in row.keys() else None
 
 
 def _look(payload: dict) -> list:
@@ -378,13 +514,17 @@ def _look(payload: dict) -> list:
                 view["problem"] = f"This is {entry['status']} on the schedule."
             what = {"standalone_post_id": entry["standalone_post_id"], "social_post_id": entry["social_post_id"],
                     "article_id": entry["article_id"]}
+        elif payload["kind"] == "social":
+            view = _view(row["platform"], _account_of(row), row["content"], row["image_url"], None)
+            view["article_post_id"] = row["id"]
+            what = {"social_post_id": row["id"]}
         else:
             view = _view(row["platform"], row["account_id"], row["content"], row["image_url"], _web._row_video(row) or None, row)
             what = {"standalone_post_id": row["id"]}
-        if row is not None:
+        if row is not None and payload["kind"] != "social":
             view["post_id"] = row["id"]
         platform = view["platform"]
-        account_id = (entry or row)["account_id"] or database.resolve_account_id(platform)
+        account_id = _account_of(entry or row) or database.resolve_account_id(platform)
         out = database.already_out(platform, account_id, **what)
         if out and not payload["again"] and "problem" not in view:
             name = social_publisher.platform_name(platform)
@@ -404,11 +544,15 @@ def _digest(payload: dict, targets: list) -> str:
 
 @tool("can_publish")
 def preview_publish(args):
-    post_id, scheduled_id = args.get("post_id"), args.get("scheduled_id")
-    if (post_id is None) == (scheduled_id is None):
-        raise ToolError("Name one post_id or one scheduled_id.")
+    post_id, scheduled_id, article_post_id = args.get("post_id"), args.get("scheduled_id"), args.get("article_post_id")
+    if sum(given is not None for given in (post_id, scheduled_id, article_post_id)) != 1:
+        raise ToolError("Name one post_id, one scheduled_id or one article_post_id.")
     only, again = _only(args.get("platforms")), args.get("post_again") is True
-    if post_id is not None:
+    if article_post_id is not None:
+        if not database.get_social_post(_whole(article_post_id, "article_post_id")):
+            raise ToolError(f"There is no article post {article_post_id}.")
+        payload = {"kind": "social", "ids": [article_post_id], "again": again}
+    elif post_id is not None:
         payload = {"kind": "rows", "ids": [r["id"] for r in _card(post_id) if r["platform"] in only], "again": again}
     else:
         if not database.get_scheduled_post(_whole(scheduled_id, "scheduled_id")):
@@ -423,7 +567,7 @@ def preview_publish(args):
     if not ready:
         return {**answer, "next": "Nothing can go out as it stands. See the problem on each."}
     # The code covers the ready targets only, read again so that it is of exactly them.
-    key = "scheduled_id" if payload["kind"] == "entries" else "post_id"
+    key = {"entries": "scheduled_id", "social": "article_post_id"}.get(payload["kind"], "post_id")
     payload = {**payload, "ids": [t[key] for t in ready]}
     code = secrets.token_hex(4)
     database.save_preview(code, payload, _digest(payload, _look(payload)), time.time())
@@ -464,7 +608,7 @@ def _of_code(preview: dict, code: str) -> dict:
 def publish_post(args):
     code = str(args.get("confirm") or "").strip().lower()
     preview = database.get_preview(code)
-    if not preview:
+    if not preview or "tool" in preview["payload"]:
         raise ToolError("That code is not one preview_publish gave. Call preview_publish first.")
     if preview["used_at"]:
         return {"already_sent": "This code was used before. Nothing was posted again; this is what happened then.",
@@ -486,7 +630,8 @@ def publish_post(args):
     results = []
     for row, entry in _sources(payload):
         try:
-            result = _web._publish_scheduled_entry(entry) if entry else _web._publish_standalone_row(row)
+            result = _web._publish_scheduled_entry(entry) if entry else \
+                _web._publish_social_row(row, row["platform"]) if payload["kind"] == "social" else _web._publish_standalone_row(row)
         except Exception:  # one target's trouble must not hide what became of the others
             logger.exception("assistant publish of %s failed", payload)
             platform = (entry or row)["platform"]
@@ -509,7 +654,7 @@ def get_publish_status(args):
         raise ToolError("Name one confirm code or one post_id.")
     if code is not None:
         preview = database.get_preview(str(code).strip().lower())
-        if not preview:
+        if not preview or "tool" in preview["payload"]:
             raise ToolError("That code is not one preview_publish gave.")
         if not preview["used_at"]:
             return {"results": [], "next": "This was previewed and never published."}
@@ -581,11 +726,17 @@ def schedule_posts(args):
     if not isinstance(posts, list) or not 1 <= len(posts) <= 50:
         raise ToolError("posts must be a list of 1 to 50 {post_id, when}.")
     # Everything that can be wrong with the request is found before anything is queued.
-    plan, seen = [], set()
+    plan, seen, articles = [], set(), []
     for number, post in enumerate(posts, start=1):
         try:
             if not isinstance(post, dict):
                 raise ToolError("must be an object with post_id and when.")
+            if "article_post_id" in post:
+                found = database.get_social_post(_whole(post["article_post_id"], "article_post_id"))
+                if not found or "post_id" in post:
+                    raise ToolError(f"there is no article post {post['article_post_id']}." if not found else "name a post_id or an article_post_id, not both.")
+                articles.append((found, _time(post.get("when")), post.get("post_again") is True))
+                continue
             rows, when, only = _card(post.get("post_id")), _time(post.get("when")), _only(post.get("platforms"))
             rows = [r for r in rows if r["platform"] in only]
             if not rows:
@@ -619,6 +770,23 @@ def schedule_posts(args):
             if when and limit and database.count_scheduled_posts_for_day(row["platform"], when[:10]) > limit:
                 warnings.append(f"That day now has more than your limit of {limit} on {social_publisher.platform_name(row['platform'])}.")
             scheduled.append({**entry, "warnings": warnings} if warnings else entry)
+    for post, when, again in articles:
+        platform, account_id = post["platform"], _account_of(post)
+        view = _view(platform, account_id, post["content"], post["image_url"], None)
+        place = {"article_post_id": post["id"], "platform": platform, "account": view["account"]}
+        problem = view.get("problem")
+        if not problem and database.pending_entry_for(platform, account_id or database.resolve_account_id(platform), social_post_id=post["id"]):
+            problem = "Already queued."
+        if not problem and not again and database.already_out(platform, account_id or database.resolve_account_id(platform), social_post_id=post["id"]):
+            problem = "It was already posted there."
+        slot = when or (None if problem else database.get_next_available_slot(platform))
+        if problem or not slot:
+            skipped.append({**place, "why": problem or f"No available time slots for {social_publisher.platform_name(platform)}"})
+            continue
+        entry = database.add_scheduled_post(slot, "social", social_post_id=post["id"], article_id=post["article_id"], platform=platform,
+                                            account_id=account_id, pinned=bool(when))
+        scheduled.append({**place, "scheduled_id": entry, "when": slot, "when_in_words": _words(slot), "keeps_its_time": bool(when),
+                          **({"warnings": [view["warning"]]} if "warning" in view else {})})
     return {"scheduled": scheduled, "not_scheduled": skipped, "time_zone": _zone(), "remember": APP_OPEN}
 
 
@@ -658,14 +826,23 @@ def reorder_schedule(args):
 
 @tool("can_schedule", changes=True)
 def unschedule(args):
-    only = _only(args.get("platforms"))
-    wanted = [i for scheduled_id in _ids(args.get("scheduled_ids"), "scheduled_ids") for i in _waiting(scheduled_id)]
+    only, old = _only(args.get("platforms")), []
+    wanted = []
+    for scheduled_id in _ids(args.get("scheduled_ids"), "scheduled_ids"):
+        entry = database.get_scheduled_post(scheduled_id)
+        if entry and entry["status"] in ("failed", "cancelled"):
+            need("can_delete")
+            old += [i for i in database.get_scheduled_group_ids(scheduled_id) if database.get_scheduled_post(i)["platform"] in only]
+        else:
+            wanted += _waiting(scheduled_id)
     wanted = [i for i in dict.fromkeys(wanted) if database.get_scheduled_post(i)["platform"] in only]
-    if not wanted:
+    if not wanted and not old:
         raise ToolError("None of these go to that platform.")
+    for number in dict.fromkeys(old):
+        database.delete_scheduled_post(number)
     removed = [i for i in wanted if database.unqueue_pending(i)]
     return {"taken_off": removed, "already_gone": [i for i in wanted if i not in removed],
-            "next": "The posts are still in Compose, as drafts."}
+            **({"cleared": list(dict.fromkeys(old))} if old else {}), "next": "The posts are still in Compose, as drafts."}
 
 
 def _posting_times() -> dict:
@@ -747,9 +924,9 @@ def _command(db: str | None = None) -> list:
     return [sys.executable, os.path.join(here, "insights_mcp.py"), "--db", os.path.abspath(db or database.DB_PATH)]
 
 
-def setup_texts() -> dict:
+def setup_texts(groups=()) -> dict:
     """What to paste into each LLM app, with this computer's real paths."""
-    command = _command()
+    command = _command() + (["--groups", ",".join(groups)] if groups else [])
     quoted = " ".join(f'"{part}"' for part in command) if os.name == "nt" else shlex.join(command)
     return {
         "claude-code": f"claude mcp add --scope user insights -- {quoted}",
@@ -759,12 +936,20 @@ def setup_texts() -> dict:
     }
 
 
+# What the page calls the groups, for somebody who wants fewer tools in a chat.
+GROUP_NAMES = {"start": "Overview", "accounts": "Accounts", "sources": "Sources", "posts": "Posts", "publish": "Publishing", "schedule": "Schedule",
+               "articles": "Articles", "prompts": "Saved prompts", "plan": "Month plan", "brand": "Brand", "graphics": "Graphics", "videos": "Videos",
+               "phone": "TikTok phone list", "briefs": "Content Agent", "results": "Results", "library": "Content Library", "tickets": "JIRA tickets",
+               "records": "Activity and cost", "inbox": "Inbox", "outreach": "Outreach"}
+
+
 def page():
     settings = database.get_assistant_settings()
     users = database.list_users()
     acting, _problem = acting_user()
     return render_template(
-        "assistant.html", settings=settings, switches=SWITCHES, setup=setup_texts(),
+        "assistant.html", settings=settings, switches=SWITCHES, setup=setup_texts(), groups=GROUP_NAMES,
+        counts={name: len(tools) for name, tools in GROUPS.items()},
         several=len(users) > 1, mine=acting == session.get("user_id"),
         acting_name=next((u["username"] for u in users if u["id"] == acting), None),
         last_seen=_words(settings["last_seen"]) if settings["last_seen"] else None,
@@ -798,6 +983,12 @@ def save_settings():
     return jsonify({"success": True})
 
 
+def setup_for():
+    """The setup texts with only some groups, as the page's picker asks."""
+    wanted = [name for name in request.args.get("groups", "").split(",") if name in GROUPS]
+    return jsonify({"success": True, "setup": setup_texts([] if len(wanted) == len(GROUPS) else wanted)})
+
+
 def test_connection():
     """Start the MCP server the way an LLM app would, and have it ask this Insights something."""
     refused = _from_page()
@@ -818,10 +1009,14 @@ def test_connection():
 
 
 def register(app, web) -> None:
-    global _web
-    _web = web
+    global _web, _app
+    _web, _app = web, app
+    # Here and not at the top: they register their tools with this module.
+    import assistant_create  # noqa: F401
+    import assistant_manage  # noqa: F401
     app.session_interface = NoCookieForKeys()
     app.add_url_rule("/assistant/tool/<name>", "assistant_tool", run_tool, methods=["POST"])
     app.add_url_rule("/assistant", "assistant_page", page)
     app.add_url_rule("/assistant/settings", "assistant_settings", save_settings, methods=["POST"])
+    app.add_url_rule("/assistant/setup", "assistant_setup", setup_for)
     app.add_url_rule("/assistant/test", "assistant_test", test_connection, methods=["POST"])

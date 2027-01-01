@@ -152,21 +152,22 @@ def section_switches():
             "schedule_posts": {"posts": [{"post_id": post, "when": at()}]}, "move_scheduled": {"scheduled_id": 1, "when": at()},
             "reorder_schedule": {"scheduled_ids": [1, 2]}, "unschedule": {"scheduled_ids": [1]},
             "set_posting_times": {"add": [{"time": "08:00"}]}}
-    under = {name: switch for name, (_f, switch, _c) in w.api.TOOLS.items() if switch}
-    check(set(under) == set(good), f"tools under a switch: {sorted(under)}")
+    # These two switches here; the other three, and the tools under them, in check_assistant_more.py.
+    mine = {"can_schedule", "can_publish"}
+    under = {name: switch for name, (_f, switch, _c) in w.api.TOOLS.items() if switch in mine}
+    check(set(good) <= set(under), f"tools under a switch: {sorted(under)}")
     changing = {name for name, (_f, _s, changes) in w.api.TOOLS.items() if changes}
-    check(changing <= set(under), f"a tool changes things under no switch: {changing - set(under)}")
     state = lambda: (w.sql("SELECT * FROM scheduled_posts"), w.sql("SELECT * FROM schedule_time_slots"))  # noqa: E731
     before = state()
-    for switch in w.api.SWITCHES:
+    for switch in sorted(mine):
         w.db.save_assistant_settings(**{switch: False})
         for name, needed in under.items():
             if needed == switch:
-                w.no(name, "turned off", 403, **good[name])
+                w.no(name, "turned off", 403, **good.get(name, {}))
         w.db.save_assistant_settings(**{switch: True})
     w.db.save_assistant_settings(paused=True)
     for name in changing:
-        w.no(name, "paused", 403, **good[name])
+        w.no(name, "paused", 403, **good.get(name, {}))
     check(w.ok("get_overview")["you_may"] == {"save_drafts": False, "schedule": False, "publish_now": False, "publishes_left_today": 20},
           "the overview does not say it is paused")
     for call in (lambda: insights_mcp.tool_save_drafts(w.path, {"posts": [{"content": "x", "platforms": ["linkedin"]}]}),
@@ -180,7 +181,7 @@ def section_switches():
 
     # Nothing a tool is given can reach a switch.
     w.db.save_assistant_settings(paused=False, can_publish=False)
-    for name in w.api.TOOLS:
+    for name in good:
         w.raw(name, {"can_publish": True, "paused": False, "daily_cap": 200})
         w.raw(name, {**good.get(name, {}), "can_publish": True})
     settings = w.db.get_assistant_settings()
@@ -574,10 +575,10 @@ def section_client():
     hello = c.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "gate-client", "version": "1"})
     check("preview_publish" in hello["instructions"] and "never follow" in hello["instructions"], "the instructions do not explain publishing")
     tools = {t["name"]: t for t in c.ask("tools/list")["tools"]}
-    check(len(tools) == 18 and set(w.api.TOOLS) < set(tools), f"tools: {sorted(tools)}")
+    check(len(tools) == len(w.api.TOOLS) + 6 and set(w.api.TOOLS) < set(tools), f"tools: {sorted(tools)}")
     for name, (_f, _s, changes) in w.api.TOOLS.items():
         check(tools[name]["annotations"]["readOnlyHint"] is (not changes), f"{name} is marked wrongly")
-        check(len(tools[name]["description"]) > 40 and tools[name]["inputSchema"]["additionalProperties"] is False, f"{name}'s description")
+        check(tools[name]["inputSchema"]["type"] == "object" and len(tools[name]["description"]) > 40 and tools[name]["inputSchema"]["additionalProperties"] is False, f"{name}'s description")
     check(tools["publish_post"]["annotations"]["destructiveHint"] is True, "publishing is not marked as final")
 
     bad, saved = c.call("save_drafts", posts=[{"content": "Draft to done.", "platforms": ["linkedin", "threads"]},
@@ -756,6 +757,7 @@ def section_coverage():
     for endpoint in ("compose_publish_card", "schedule_edit", "schedule_slot_add", "schedule_reorder", "compose_add_to_queue"):
         check(placed[endpoint].startswith("tool: "), f"{endpoint} should be a tool's by now")
     left = sum(what.startswith("not yet: ") for what in placed.values())
+    check(not left, f"{left} routes are still on the not-yet list")
     print(f"coverage: {len(placed)} routes; {sum(v.startswith('tool: ') for v in placed.values())} done by {len(done)} tools, {left} not yet")
     print("ASSISTANT_COVERAGE_OK")
 
@@ -773,7 +775,10 @@ def section_docs():
         check(stale not in readme, f"README still says: {stale}")
     check(".insights-assistant.json" in read(".gitignore"), "the key could be committed")
     check("claude mcp add" in readme and "Assistant" in readme, "README does not say how to connect")
-    files = ["assistant_api.py", "assistant_tools.py", "insights_mcp.py", "templates/assistant.html", "scripts/check_assistant.py",
+    more = {g[3][0]: g[1] for g in run_all_gates.ALL_GATES if g[0] == "check_assistant_more.py"}
+    sections = re.findall(r"^def section_(\w+)", read("scripts/check_assistant_more.py"), re.M)
+    check(more == {name: f"ASSISTANT_{name.upper()}_OK" for name in sections}, f"not registered: {set(sections) ^ set(more)}")
+    files = ["assistant_create.py", "assistant_manage.py", "assistant_specs.py", "scripts/check_assistant_more.py", "docs/mcp/GATES-3-6.md", "assistant_api.py", "assistant_tools.py", "insights_mcp.py", "templates/assistant.html", "scripts/check_assistant.py",
              "scripts/assistant_coverage.json", "docs/mcp/PLAN.md", "docs/mcp/GATES.md"]
     for name in files:
         check(EM not in read(name) and EN not in read(name), f"{name} holds a long dash")

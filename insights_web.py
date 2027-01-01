@@ -12335,7 +12335,7 @@ def _publish_standalone_row(post, account_id=None, platform=None):
 
     # A post that is waiting in the queue leaves it by going out now, or its slot
     # would send it a second time.
-    waiting = database.pending_entry_for(row['id'], platform, account_id or database.resolve_account_id(platform))
+    waiting = database.pending_entry_for(platform, account_id or database.resolve_account_id(platform), standalone_post_id=row['id'])
     entry = get_scheduled_post(waiting) if waiting else None
     if entry:
         return _publish_scheduled_entry(entry)
@@ -12428,11 +12428,19 @@ def _publish_social_post(post_id, platform):
     post = get_social_post(post_id)
     if not post:
         return jsonify({"error": "Post not found"}), 404
+    return _publish_response(_publish_social_row(post, platform, request.form.get('account_id', type=int)))
 
+
+def _publish_social_row(post, platform, account_id=None):
+    """Publish one article post and record that it went out; see ``_publish_standalone_row``."""
     row = dict(post)
-    account_id = request.form.get('account_id', type=int)
+    post_id = row['id']
     if account_id is None:
         account_id = row.get('account_id')
+    waiting = database.pending_entry_for(platform, account_id or database.resolve_account_id(platform), social_post_id=post_id)
+    entry = get_scheduled_post(waiting) if waiting else None
+    if entry:
+        return _publish_scheduled_entry(entry)
 
     def send():
         result = social_publisher.publish(
@@ -12465,7 +12473,7 @@ def _publish_social_post(post_id, platform):
             "Publishing social post %s to %s failed: %s",
             post_id, platform, result['error'],
         )
-    return _publish_response(result)
+    return result
 
 
 

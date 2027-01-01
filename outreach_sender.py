@@ -52,14 +52,17 @@ class NotFromSendButton(RuntimeError):
     """``send`` was called somewhere other than the Send route."""
 
 
-def _require_send_request(user_id) -> None:
-    from flask import has_request_context, request, session
+def _require_send_request(user_id, body: str = "") -> None:
+    from flask import g, has_request_context, request, session
     if not has_request_context():
         raise NotFromSendButton("Outreach messages are only sent from the Send button")
     if not user_id or session.get("user_id") != user_id:
         raise NotFromSendButton("Outreach messages are only sent by the logged-in owner")
     if request.headers.get("X-Requested-With") != "XMLHttpRequest":
         raise NotFromSendButton("Outreach messages are only sent from the Outreach page")
+    # An assistant is let in for one call, with the exact words it showed first (assistant_manage).
+    if getattr(g, "assistant", None) and getattr(g, "assistant_may_send", None) != body:
+        raise NotFromSendButton("An assistant only sends the words it showed first")
 
 
 def final_text(body: str, lead: dict | None, profile: dict, first: bool) -> str:
@@ -293,7 +296,7 @@ def send(message_id: int, body: str, user_id: int, now=None, client=None, also=N
     ``(http_status, reason)`` like the rules do, or raises, which rolls the claim
     back and reaches the caller unchanged.
     """
-    _require_send_request(user_id)
+    _require_send_request(user_id, body)
     now = now or utc_now()
     profile = database.get_outreach_profile()
     message = database.get_outreach_message(message_id)

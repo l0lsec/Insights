@@ -847,7 +847,7 @@ def section_mcp():
     for name in sorted(set(names) - alone):
         bad, text, _ = server.call(name)
         check(bad and "Insights is not open" in text, f"{name} acted without Insights: {text}")
-    check(not [n for n in names if re.search(r"delete|token|key|switch", n)], f"a tool no assistant should have: {names}")
+    check(not [n for n in names if re.search(r"token|key|password|switch", n)], f"a tool no assistant should have: {names}")
     check(all(t.get("inputSchema", {}).get("type") == "object" and t.get("description") for t in tools),
           "every tool needs a description and an object schema")
 

@@ -418,7 +418,35 @@ def find_topics(brand: dict, strategy: dict, needs: dict, recent: list) -> dict:
 
 # ── Planning a month ────────────────────────────────────────────────────────
 
-def plan_month(brand: dict, month: str, now: datetime | None = None, db_path: str | None = None) -> dict:
+class TopicsNeeded(PlanError):
+    """The topics handed in do not cover the month; ``needs`` is how many each theme takes."""
+
+    def __init__(self, needs: dict):
+        super().__init__("Give a topic for every idea: " + ", ".join(f"{count} for {name}" for name, count in needs.items()) + ".")
+        self.needs = needs
+
+
+def topics_from(offered: list, needs: dict) -> dict:
+    """Topics somebody handed in, dealt to the themes. One without a theme, or with a
+    theme that is full, goes wherever one is still missing."""
+    names = {name.lower(): name for name in needs}
+    found: dict = {name: [] for name in needs}
+    spare = []
+    for item in offered:
+        topic = brand_profile.tidy(item.get("topic"), 200)
+        name = names.get(str(item.get("theme") or "").strip().lower())
+        if topic:
+            (found[name] if name and len(found[name]) < needs[name] else spare).append(topic)
+    for name, count in needs.items():
+        while len(found[name]) < count and spare:
+            found[name].append(spare.pop(0))
+    if any(len(found[name]) < count for name, count in needs.items()):
+        raise TopicsNeeded(needs)
+    return found
+
+
+def plan_month(brand: dict, month: str, now: datetime | None = None, db_path: str | None = None,
+               offered: list | None = None) -> dict:
     """Fill a month from the brand's strategy. Returns ``{"ideas", "posts", "short"}``.
 
     Everything is worked out before anything is stored, so a failure plans nothing.
@@ -448,7 +476,8 @@ def plan_month(brand: dict, month: str, now: datetime | None = None, db_path: st
         needs: dict = {}
         for idea in ideas:
             needs[idea["pillar"]] = needs.get(idea["pillar"], 0) + 1
-        topics = find_topics(brand, strategy, needs, recent_topics(brand, db_path, now))
+        topics = find_topics(brand, strategy, needs, recent_topics(brand, db_path, now)) if offered is None \
+            else topics_from(offered, needs)
         for idea in ideas:
             idea.update(brand_id=brand["id"], topic=topics[idea["pillar"]].pop(0))
         database.add_planned_ideas(ideas, db_path=db_path)

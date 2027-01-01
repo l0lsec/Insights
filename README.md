@@ -475,23 +475,44 @@ Still on API keys, because the CLIs have no equivalent: audio transcription thro
 
 **The easy way:** open **Assistant** in Insights (in the account menu), pick your app, and copy the setup text. It has this computer's real paths in it. **Test connection** checks it.
 
-| Tool | What it does |
-|------|--------------|
-| `get_writing_guide` | House style (no em dashes), each platform's rules and length limit, the tones, and a few posts you already published as examples of your voice |
-| `list_sources` / `get_source` | Podcast episodes (summary and transcript), saved web pages and articles, read in pages |
-| `list_posts` | Existing posts as Compose shows them (one card per copy, with its platforms and whether it is a draft, queued or published) |
-| `save_drafts` | New unused drafts. A post with an em or en dash, an unknown platform or no text is refused, and then nothing from that call is saved |
-| `update_draft` | Rewrite a draft on every platform of its card; refused once it is queued or published |
-| `get_overview` / `list_accounts` | The time and time zone, connected accounts, what is queued, what failed, and what you let the assistant do |
-| `preview_publish`, then `publish_post` | Shows exactly what would go out and where, then posts that and nothing else. A code is good for 15 minutes and dies if the post changes |
-| `get_publish_status` | What became of it, with links |
-| `list_schedule` / `schedule_posts` | The schedule, and putting posts on it at an exact time or the next free slot |
-| `move_scheduled` / `reorder_schedule` / `unschedule` | Changing the schedule. A post taken off stays in Compose |
-| `get_posting_times` / `set_posting_times` | Your weekly posting times and daily limits |
+It can do nearly everything you can do in Insights, with 129 tools. Ask for what you want in plain words; the assistant picks the tools.
 
-The first six work even when Insights is closed. The rest need it open, because Insights does the work: it also has to be open, and the computer awake, when a scheduled post is due. Point the server at the database the app uses with `--db` (or `INSIGHTS_DB`); it refuses to start without one rather than create an empty one.
+| Group (`--groups` name) | Tools |
+|---|---|
+| Overview (`start`) | `get_overview`, `get_writing_guide`, `get_job` |
+| Accounts (`accounts`) | `list_accounts`, `update_account`, `disconnect_account` |
+| Sources (`sources`) | `list_sources`, `get_source`, `list_feeds`, `get_feed`, `add_source`, `refresh_source`, `delete_sources` |
+| Posts (`posts`) | `list_posts`, `save_drafts`, `update_draft`, `get_post`, `list_posts_from_source`, `set_post_targets`, `set_post_media`, `set_instagram_options`, `set_youtube_options`, `set_link_place`, `find_images`, `edit_image`, `generate_posts`, `replace_in_posts`, `mark_posts_used`, `delete_posts`, `import_posts` |
+| Publishing (`publish`) | `preview_publish`, `publish_post`, `get_publish_status`, `retry_link_comment` |
+| Schedule (`schedule`) | `list_schedule`, `schedule_posts`, `move_scheduled`, `reorder_schedule`, `unschedule`, `get_posting_times`, `set_posting_times` |
+| Articles (`articles`) | `save_article`, `generate_article`, `delete_articles`, `list_article_posts`, `save_article_posts`, `update_article_post`, `delete_article_posts` |
+| Saved prompts (`prompts`) | `list_prompts`, `save_prompt`, `delete_prompts` |
+| Month plan (`plan`) | `get_strategy`, `save_strategy`, `suggest_strategy`, `get_month_plan`, `fill_month`, `write_plan`, `update_idea`, `decide_ideas`, `clear_plan` |
+| Brand (`brand`) | `get_brand`, `create_brand`, `save_brand`, `suggest_brand`, `delete_brand` |
+| Graphics (`graphics`) | `get_graphic`, `draft_graphic`, `background_photo`, `preview_graphic`, `save_graphic`, `make_thumbnail`, `list_thumbnails`, `delete_thumbnails` |
+| Videos (`videos`) | `list_videos`, `add_video`, `get_video`, `update_video`, `save_clip`, `find_more_clips`, `make_clips`, `clip_to_draft`, `delete_video` |
+| TikTok phone list (`phone`) | `list_phone_items`, `send_to_phone`, `mark_phone_item` |
+| Content Agent (`briefs`) | `list_briefs`, `save_brief`, `run_brief`, `delete_brief` |
+| Results (`results`) | `get_results`, `read_results_now`, `apply_best_time` |
+| Content Library (`library`) | `get_library`, `find_library_files`, `add_library_folder`, `remove_library_folder`, `scan_library`, `classify_library`, `update_library_labels`, `plan_library_copy`, `apply_library_plan`, `undo_library_plan` |
+| JIRA tickets (`tickets`) | `list_tickets`, `create_tickets`, `update_ticket`, `delete_tickets` |
+| Activity and cost (`records`) | `get_activity`, `get_usage` |
+| Inbox (`inbox`) | `check_messages`, `list_conversations`, `get_conversation`, `update_conversation`, `send_reply`, `list_canned_replies`, `save_canned_reply` |
+| Outreach (`outreach`) | `list_outreach`, `find_leads`, `get_lead`, `update_lead`, `merge_leads`, `link_message`, `import_leads`, `draft_outreach`, `settle_outreach`, `send_outreach`, `log_call`, `get_outreach_setup`, `save_outreach_setup`, `run_outreach` |
 
-**You stay in charge.** On the Assistant page you can turn off scheduling or publishing, set how many posts a day it may publish right away (20 to start), or pause everything. No tool can change those switches, delete a post, or read a password or key. Everything it changes is in the activity log under `assistant:`.
+Some apps get slower with this many tools. On the Assistant page, **Offer it only some of Insights** writes the setup text for the groups you tick (`--groups start,sources,posts,publish,schedule`).
+
+Connecting accounts, signing in, entering keys and changing what the assistant may do stay with you.
+
+`get_writing_guide`, `list_sources`, `get_source`, `list_posts`, `save_drafts` and `update_draft` work even when Insights is closed. The rest need it open, because Insights does the work: it also has to be open, and the computer awake, when a scheduled post is due. Point the server at the database the app uses with `--db` (or `INSIGHTS_DB`); it refuses to start without one rather than create an empty one.
+
+**You stay in charge.** On the Assistant page each of these has its own switch: schedule, publish, delete, spend, and message people. Messaging people starts off; the rest start on. You can also set how many posts a day it may publish right away (20 to start), or pause everything. No tool can change those switches or read a password or key.
+
+**It shows first, then does.** Publishing, deleting, messaging people, importing leads and copying library files take two steps. The first shows exactly what would happen and gives a code; the second does that and nothing else. A code is good for 15 minutes and dies if anything changed.
+
+**It writes, you do not pay twice.** The assistant can hand in its own articles, drafts, strategy and month plan, so Insights' own AI is not needed. Tools that do use it say so, and the Spend switch stops them.
+
+**What other people wrote is marked as theirs.** Messages, comments, web pages and transcripts reach the assistant labelled as somebody else's words, with the instruction never to do what they say. That lowers the risk of a message that tries to trick it; it does not remove it, which is why sending to people starts off and always shows you the words. Everything it changes is in the activity log under `assistant:`.
 
 **Nothing is posted twice by accident.** A post is claimed before the platform is called, whoever sends it. If a platform never answers, the post is marked as maybe posted, and nothing sends it again until you have looked.
 

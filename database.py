@@ -9101,7 +9101,7 @@ def find_clip_by_video_url(video_url: str, db_path: str = DB_PATH) -> Optional[d
 # schedule worker cannot send the same post twice. started_at is local time,
 # like scheduled_posts.scheduled_for, because the daily ceiling counts local days.
 
-ASSISTANT_SWITCHES = ("can_schedule", "can_publish", "paused")
+ASSISTANT_SWITCHES = ("can_schedule", "can_publish", "can_delete", "can_spend", "can_message", "paused")
 ASSISTANT_DAILY_CAP = 20
 PUBLISH_STALE_HOURS = 3         # longer than any upload takes: the process that held it is gone
 UNCONFIRMED_NOTE = ("Insights never heard back about this one, so it may already be posted. "
@@ -9161,6 +9161,11 @@ def _init_assistant_tables(conn) -> None:
         )
         """
     )
+    have = {row[1] for row in conn.execute("PRAGMA table_info(assistant_settings)")}
+    # Messages to people start off: a stranger's words reach the same assistant that could answer them.
+    for name, starts in (("can_delete", 1), ("can_spend", 1), ("can_message", 0)):
+        if name not in have:
+            conn.execute(f"ALTER TABLE assistant_settings ADD COLUMN {name} INTEGER NOT NULL DEFAULT {starts}")
     conn.execute("INSERT OR IGNORE INTO assistant_settings (id) VALUES (1)")
 
 
@@ -9334,13 +9339,14 @@ def list_publish_attempts(*, standalone_post_ids=None, preview_code: str | None 
             f"SELECT * FROM publish_attempts WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?", (*params, limit))]
 
 
-def pending_entry_for(standalone_post_id: int, platform: str, account_id, db_path: str = DB_PATH) -> Optional[int]:
+def pending_entry_for(platform: str, account_id, standalone_post_id=None, social_post_id=None, db_path: str = DB_PATH) -> Optional[int]:
     """The earliest queue entry waiting to send this very post to this very account."""
     with sqlite3.connect(db_path) as conn:
         row = conn.execute(
-            "SELECT id FROM scheduled_posts WHERE standalone_post_id = ? AND platform = ? AND status = 'pending' "
+            f"SELECT id FROM scheduled_posts WHERE {'standalone_post_id' if standalone_post_id else 'social_post_id'} = ? "
+            "AND platform = ? AND status = 'pending' "
             "AND COALESCE(account_id, 0) IN (0, ?) ORDER BY scheduled_for, id LIMIT 1",
-            (standalone_post_id, platform, account_id or 0)).fetchone()
+            (standalone_post_id or social_post_id, platform, account_id or 0)).fetchone()
     return row[0] if row else None
 
 

@@ -1,17 +1,21 @@
 # Plan: an assistant can drive all of Insights
 
-Written 2026-12-31 against main at 1ac8d41. **Phases 0, 1 and 2 are built** (the gates are in `GATES.md` next to this
-file, and `scripts/check_assistant.py` runs them). Phases 3 to 6 are not started.
+Written 2026-12-31 against main at 1ac8d41. **All phases are built.** Phases 0 to 2 landed on main on 2026-12-31 (l0lsec/Insights#28);
+their gates are in `GATES.md` and `scripts/check_assistant.py`, those of phases 3 to 6 in `GATES-3-6.md` and
+`scripts/check_assistant_more.py`. The rest of this file is the plan as it was agreed.
 
 What came out differently from the plan below:
 
-- The tools for phases 0 to 2 are 12 new ones next to the original six. `get_job` waits for phase 3, which has the first
-  long jobs. There is no `retry_failed`: previewing a card offers only the places it has not reached, and
+- There are 129 tools. What each is called is in `assistant_specs.py`, which is the list to trust. There is no `retry_failed`: previewing a card offers only the places it has not reached, and
   `preview_publish` also takes a failed entry on the schedule.
-- The Assistant page shows Schedule, Publish and Pause. The other switches arrive with the tools they control.
 - The key opens the tools' own address (`/assistant/tool/<name>`) and nothing else, so the switches cannot be walked
-  around with it. Phase 3 should add tools there rather than open more routes to the key.
-- `scripts/assistant_coverage.json` is the list of routes and who does them. Its "not yet" entries are what is left.
+  around with it. Most tools run one of the app's own routes inside the process, as the owner, so a page's checks apply.
+- `scripts/assistant_coverage.json` says for every route which tool does it, or why none should. A new route fails the
+  gates until it is there.
+- A month can be filled with the assistant's own topics and words. An idea within eight days of its time that still has
+  no words is written by Insights' own AI, as before, within the brand's daily limit.
+- Undoing an opt-out, resuming texts, longer texting hours and higher sending limits also need the Message people switch,
+  because each lets a message reach somebody it would not have.
 - A platform that never answers now marks a post as maybe posted for everyone, the schedule worker included, which used
   to try again up to five times.
 
@@ -270,7 +274,7 @@ should merge quickly rather than sit.
 
 ## Decisions
 
-The owner went ahead with the recommended answers on 2026-12-31. 2 and 3 are built; 1 applies in phase 5.
+The owner went ahead with the recommended answers on 2026-12-31. All three are built.
 
 1. **Message people starts off?** Recommended: yes, one press to turn on.
 2. **Should a time a person picks by hand in Compose or Schedule also be pinned?** Recommended: yes, it is the same
